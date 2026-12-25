@@ -14,10 +14,12 @@ import {
   hasSavedHostRoom,
   makeRoomInvite,
   MAX_PLAYERS,
+  readSavedAvatar,
   readSavedPlayerName,
+  writeSavedAvatar,
 } from './lib/p2p';
 import type {
-  Card, DrawMode, GameSettings, LastCardRule, NormalColor,
+  Card, DrawMode, GameSettings, HandSwapRule, LastCardRule, NormalColor,
   PublicGameState, PublicPlayer, RoomBackground, StackingRule, WiaOutcome,
 } from './types';
 
@@ -131,13 +133,21 @@ function isNumberCard(card: Card): boolean {
   return /^[0-9]$/.test(card.face);
 }
 
-function canPlay(card: Card, game: PublicGameState, hand: Card[], myTurn: boolean): boolean {
-  if (!myTurn || game.phase !== 'turn' || game.status !== 'playing') return false;
+function canPlay(card: Card, game: PublicGameState, hand: Card[], myTurn: boolean, myId: string): boolean {
+  if (game.phase !== 'turn' || game.status !== 'playing') return false;
+  // Jump In: out-of-turn identical color + number face card when enabled.
+  if (!myTurn) {
+    if (!game.settings.jumpIn || game.pendingDraw > 0) return false;
+    const top = game.topCard;
+    return Boolean(top && isNumberCard(card) && isNumberCard(top) && card.color === top.color && card.face === top.face);
+  }
   if (hand.length === 1 && game.settings.lastCard !== 'any') {
     if (game.settings.lastCard === 'number' && !isNumberCard(card)) return false;
     if (game.settings.lastCard === 'utility' && isNumberCard(card)) return false;
   }
   if (game.pendingDraw > 0) {
+    // No U (reverse) can bounce a stacked plus penalty back!
+    if (card.face === 'reverse' && game.lastPlayedBy && game.lastPlayedBy !== myId) return true;
     if (game.settings.stacking === 'none') return false;
     if (card.face !== 'draw2' && card.face !== 'wild4') return false;
     if (game.settings.stacking === 'unrestricted') return true;
@@ -149,6 +159,220 @@ function canPlay(card: Card, game: PublicGameState, hand: Card[], myTurn: boolea
     return sameRank || sameColor;
   }
   return card.face === 'wild' || card.face === 'wild4' || card.color === game.activeColor || card.face === game.topCard?.face;
+}
+
+function compressAvatarFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      reject(new Error('Please choose an image file (JPG, PNG, WebP, or GIF).'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read that file.'));
+    reader.onload = () => {
+      const src = String(reader.result ?? '');
+      const img = new Image();
+      img.onerror = () => reject(new Error('That image could not be decoded.'));
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Browser canvas is unavailable.'));
+          return;
+        }
+        const side = Math.min(img.width || 1, img.height || 1);
+        const sx = Math.floor(((img.width || side) - side) / 2);
+        const sy = Math.floor(((img.height || side) - side) / 2);
+        for (const size of [160, 128, 96]) {
+          canvas.width = size;
+          canvas.height = size;
+          ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+          for (const quality of [0.8, 0.65, 0.5]) {
+            const dataUrl = canvas.toDataURL('image/jpeg', quality);
+            if (dataUrl.length <= 60_000) {
+              resolve(dataUrl);
+              return;
+            }
+          }
+        }
+        reject(new Error('That avatar image is too large. Try another photo.'));
+      };
+      img.src = src;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function isValidAvatarInput(raw: string): boolean {
+  const value = raw.trim();
+  if (!value) return true;
+  if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(value)) {
+    return value.length <= 65_000;
+  }
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' || url.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function PlayerAvatar({
+  name,
+  avatar,
+  index,
+  className = '',
+}: {
+  name: string;
+  avatar?: string;
+  index: number;
+  className?: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [avatar]);
+
+  return (
+    <div className={`player-avatar avatar-${index % 6} ${className}`}>
+      {avatar && !failed ? (
+        <img
+          src={avatar}
+          alt={name}
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        initials(name)
+      )}
+    </div>
+  );
+}
+
+function AvatarEditor({
+  name,
+  value,
+  onApply,
+  onClose,
+}: {
+  name: string;
+  value: string;
+  onApply: (next: string) => void;
+  onClose: () => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const [loadingFile, setLoadingFile] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const [error, setError] = useState('');
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setPreviewFailed(false);
+  }, [draft]);
+
+  const isDataUrl = draft.startsWith('data:image/');
+
+  async function onPickFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setError('');
+    setLoadingFile(true);
+    try {
+      const dataUrl = await compressAvatarFile(file);
+      setDraft(dataUrl);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load that image.');
+    } finally {
+      setLoadingFile(false);
+    }
+  }
+
+  function apply() {
+    const trimmed = draft.trim();
+    if (!isValidAvatarInput(trimmed)) {
+      setError('Enter a valid http:// or https:// image URL, or browse a local file.');
+      return;
+    }
+    onApply(trimmed);
+    onClose();
+  }
+
+  return (
+    <div className="modal-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="modal-card avatar-modal" role="dialog" aria-modal="true" aria-labelledby="avatar-modal-title">
+        <div className="modal-heading">
+          <div><span className="eyebrow">PLAYER PROFILE</span><h2 id="avatar-modal-title">Choose your avatar</h2></div>
+          <button className="icon-button" onClick={onClose} aria-label="Close"><X size={18} /></button>
+        </div>
+
+        <div className="avatar-modal-preview">
+          <PlayerAvatar name={name || 'Player'} avatar={draft && !previewFailed ? draft : undefined} index={0} className="avatar-preview-lg" />
+          <div>
+            <strong>{name || 'Player'}</strong>
+            <span>Shown on the table, lobby, and player list.</span>
+          </div>
+        </div>
+
+        <div className="image-url-field">
+          <label className="field-label" htmlFor="avatar-url-input">IMAGE LINK OR LOCAL FILE</label>
+          <input
+            id="avatar-url-input"
+            type="url"
+            placeholder="https://example.com/avatar.jpg"
+            value={isDataUrl ? '' : draft}
+            onChange={event => { setError(''); setDraft(event.target.value); }}
+          />
+          <div className="file-upload-row">
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              className="sr-only"
+              onChange={event => void onPickFile(event)}
+            />
+            <button
+              type="button"
+              className="button-secondary file-browse-button"
+              onClick={() => fileRef.current?.click()}
+              disabled={loadingFile}
+            >
+              {loadingFile ? <LoaderCircle className="spin" size={15} /> : <Upload size={15} />}
+              {loadingFile ? 'Optimizing…' : 'Browse local file'}
+            </button>
+            {draft && (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => { setDraft(''); setError(''); setPreviewFailed(false); }}
+              >
+                Remove avatar
+              </button>
+            )}
+          </div>
+          {draft && !isDataUrl && isValidAvatarInput(draft) && (
+            <img
+              src={draft}
+              alt=""
+              className="sr-only"
+              referrerPolicy="no-referrer"
+              onError={() => setPreviewFailed(true)}
+            />
+          )}
+          {previewFailed && (
+            <p className="inline-error"><AlertCircle size={15} />That link could not load an image. Try a direct image URL or browse a local file.</p>
+          )}
+          <p className="field-hint">Local images are cropped to a square and compressed automatically.</p>
+        </div>
+
+        {error && <p className="inline-error"><AlertCircle size={15} />{error}</p>}
+        <div className="modal-actions">
+          <button className="button-secondary" onClick={onClose}>Cancel</button>
+          <button className="button-primary" onClick={apply}>Save avatar <Check size={16} /></button>
+        </div>
+      </section>
+    </div>
+  );
 }
 
 function initials(name: string): string {
@@ -199,12 +423,6 @@ function getSeatTiltDeg(
   return Math.round((t - 0.5) * 44);
 }
 
-function drawModeLabel(mode: DrawMode): string {
-  if (mode === 'match-color') return 'Draw until match color';
-  if (mode === 'until-playable') return 'Draw until playable card';
-  return 'Draw 1';
-}
-
 function drawButtonLabel(mode: DrawMode, pendingDraw: number): string {
   if (pendingDraw > 0) return `Draw +${pendingDraw}`;
   if (mode === 'match-color') return 'Draw to match';
@@ -247,6 +465,36 @@ function RuleFields({
         <option value="until-playable">Draw until playable card</option>
       </select>
       <p className="field-hint">Wild / +4 (no color) count as eligible. Colored utility cards must still match color.</p>
+
+      <label className="field-label" htmlFor="handswap-rule">HANDSWAP</label>
+      <select id="handswap-rule" value={settings.handSwap ?? 'off'} disabled={disabled} onChange={event => change('handSwap', event.target.value as HandSwapRule)}>
+        <option value="off">Off</option>
+        <option value="only-7">Only 7 (swap with chosen player)</option>
+        <option value="only-0">Only 0 (rotate hands)</option>
+        <option value="both">Both 7 &amp; 0</option>
+      </select>
+      <p className="field-hint">7 lets you swap with anyone; 0 rotates every hand in the current direction.</p>
+
+      <div className="toggle-rule-list">
+        <label className="toggle-rule-row">
+          <input
+            type="checkbox"
+            checked={Boolean(settings.jumpIn)}
+            disabled={disabled}
+            onChange={event => change('jumpIn', event.target.checked)}
+          />
+          <span><strong>Jump In</strong> — drop an identical color + number out of turn</span>
+        </label>
+        <label className="toggle-rule-row">
+          <input
+            type="checkbox"
+            checked={Boolean(settings.varRule)}
+            disabled={disabled}
+            onChange={event => change('varRule', event.target.checked)}
+          />
+          <span><strong>VAR</strong> — challenge a +2 / +4 play (+2 penalty if wrong)</span>
+        </label>
+      </div>
 
       <label className="field-label" htmlFor="wia-time">WIA REACTION WINDOW</label>
       <select id="wia-time" value={settings.wiaSeconds} disabled={disabled} onChange={event => change('wiaSeconds', Number(event.target.value) as GameSettings['wiaSeconds'])}>
@@ -413,6 +661,8 @@ export default function App() {
   const net = useGameStore();
   const [page, setPage] = useState<'home' | 'room'>('home');
   const [name, setName] = useState(() => readSavedPlayerName());
+  const [avatar, setAvatar] = useState(() => readSavedAvatar());
+  const [avatarOpen, setAvatarOpen] = useState(false);
   const [joinValue, setJoinValue] = useState('');
   const [homeError, setHomeError] = useState('');
   const [showJoin, setShowJoin] = useState(false);
@@ -421,6 +671,9 @@ export default function App() {
   const [stacking, setStacking] = useState<GameSettings['stacking']>(DEFAULT_SETTINGS.stacking);
   const [lastCard, setLastCard] = useState<GameSettings['lastCard']>(DEFAULT_SETTINGS.lastCard);
   const [drawMode, setDrawMode] = useState<GameSettings['drawMode']>(DEFAULT_SETTINGS.drawMode);
+  const [handSwap, setHandSwap] = useState<HandSwapRule>(DEFAULT_SETTINGS.handSwap);
+  const [jumpIn, setJumpIn] = useState(DEFAULT_SETTINGS.jumpIn);
+  const [varRule, setVarRule] = useState(DEFAULT_SETTINGS.varRule);
   const [wiaSeconds, setWiaSeconds] = useState<GameSettings['wiaSeconds']>(DEFAULT_SETTINGS.wiaSeconds);
   const [backgroundType, setBackgroundType] = useState<RoomBackground['type']>('gradient');
   const [backgroundColor, setBackgroundColor] = useState('#172c45');
@@ -478,9 +731,12 @@ export default function App() {
         stacking,
         lastCard,
         drawMode,
+        handSwap,
+        jumpIn,
+        varRule,
         wiaSeconds,
         startingHand: 7,
-      }, customBackground);
+      }, customBackground, avatar);
       window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${roomId}`);
       setPage('room');
     } catch (error) {
@@ -496,7 +752,7 @@ export default function App() {
     if (!joinValue.trim()) { setHomeError('Paste the room code or invite link.'); return; }
     setBusy(true);
     try {
-      await gameStore.joinRoom(joinValue, name);
+      await gameStore.joinRoom(joinValue, name, avatar);
       window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${extractRoomId(joinValue)}`);
       setPage('room');
     } catch (error) {
@@ -539,6 +795,11 @@ export default function App() {
         onOpenTheme={() => setThemeOpen(true)}
         themeOpen={themeOpen}
         onCloseTheme={() => setThemeOpen(false)}
+        localAvatar={avatar}
+        onUpdateAvatar={next => {
+          setAvatar(next);
+          writeSavedAvatar(next);
+        }}
       />
     );
   }
@@ -563,8 +824,20 @@ export default function App() {
 
         <section className="home-panel">
           <div className="home-panel-head"><span className="eyebrow">GET TO THE TABLE</span><span className="no-account"><CheckCircle2 size={13} /> No account needed</span></div>
-          <label className="field-label" htmlFor="player-name">YOUR NICKNAME</label>
-          <input id="player-name" className="large-input" maxLength={18} placeholder="What should we call you?" value={name} onChange={event => setName(event.target.value)} />
+          <label className="field-label" htmlFor="player-name">YOUR NICKNAME &amp; AVATAR</label>
+          <div className="home-identity-row">
+            <button
+              type="button"
+              className="avatar-trigger-btn"
+              onClick={() => setAvatarOpen(true)}
+              title="Set your avatar (local file or image link)"
+              aria-label="Set your avatar"
+            >
+              <PlayerAvatar name={name || 'P'} avatar={avatar || undefined} index={0} />
+              <span className="avatar-edit-dot" aria-hidden="true"><Images size={10} /></span>
+            </button>
+            <input id="player-name" className="large-input" maxLength={18} placeholder="What should we call you?" value={name} onChange={event => setName(event.target.value)} />
+          </div>
           {!showJoin ? (
             <>
               <div className="panel-divider"><span>NEW ROOM SETTINGS</span></div>
@@ -572,7 +845,12 @@ export default function App() {
                 <div><label className="field-label" htmlFor="home-stacking">STACKING</label><select id="home-stacking" value={stacking} onChange={event => setStacking(event.target.value as StackingRule)}><option value="same-number-or-color">Same number / color</option><option value="none">No stacking</option><option value="unrestricted">No restriction</option></select></div>
                 <div><label className="field-label" htmlFor="home-last-card">FINAL CARD</label><select id="home-last-card" value={lastCard} onChange={event => setLastCard(event.target.value as LastCardRule)}><option value="number">Number only</option><option value="utility">Utility only</option><option value="any">Any card</option></select></div>
                 <div><label className="field-label" htmlFor="home-draw-mode">DRAW RULE</label><select id="home-draw-mode" value={drawMode} onChange={event => setDrawMode(event.target.value as DrawMode)}><option value="draw-1">Draw 1</option><option value="match-color">Until match color</option><option value="until-playable">Until playable</option></select></div>
+                <div><label className="field-label" htmlFor="home-handswap">HANDSWAP</label><select id="home-handswap" value={handSwap} onChange={event => setHandSwap(event.target.value as HandSwapRule)}><option value="off">Off</option><option value="only-7">Only 7</option><option value="only-0">Only 0</option><option value="both">Both 7 &amp; 0</option></select></div>
                 <div><label className="field-label" htmlFor="home-wia">WIA TIMER</label><select id="home-wia" value={wiaSeconds} onChange={event => setWiaSeconds(Number(event.target.value) as GameSettings['wiaSeconds'])}><option value={2}>2 seconds</option><option value={3}>3 seconds</option><option value={4}>4 seconds</option><option value={5}>5 seconds</option></select></div>
+                <div className="compact-toggles">
+                  <label className="compact-check"><input type="checkbox" checked={jumpIn} onChange={event => setJumpIn(event.target.checked)} /> Jump In</label>
+                  <label className="compact-check"><input type="checkbox" checked={varRule} onChange={event => setVarRule(event.target.checked)} /> VAR</label>
+                </div>
               </div>
               <div className="panel-divider"><span>ROOM BACKGROUND</span></div>
               <div className="background-options">
@@ -631,6 +909,17 @@ export default function App() {
         </section>
       </div>
       <footer className="home-footer"><span>WIA CARD PARTY</span><span>Made for the group chat.</span></footer>
+      {avatarOpen && (
+        <AvatarEditor
+          name={name}
+          value={avatar}
+          onApply={next => {
+            setAvatar(next);
+            writeSavedAvatar(next);
+          }}
+          onClose={() => setAvatarOpen(false)}
+        />
+      )}
     </main>
   );
 }
@@ -696,12 +985,16 @@ function RoomScreen({
   onOpenTheme,
   themeOpen,
   onCloseTheme,
+  localAvatar,
+  onUpdateAvatar,
 }: {
   snapshot: ReturnType<typeof gameStore.getSnapshot>;
   onLeave: () => void;
   onOpenTheme: () => void;
   themeOpen: boolean;
   onCloseTheme: () => void;
+  localAvatar: string;
+  onUpdateAvatar: (next: string) => void;
 }) {
   const game = snapshot.game;
   const maxVisible = useMaxVisibleCards();
@@ -709,17 +1002,27 @@ function RoomScreen({
   const [copied, setCopied] = useState(false);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [selectedWild, setSelectedWild] = useState<Card | null>(null);
+  const [selectedSwapCard, setSelectedSwapCard] = useState<Card | null>(null);
+  const [varStage, setVarStage] = useState<'call' | 'shuffle' | 'result'>('call');
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [avatarOpen, setAvatarOpen] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [settingsDraft, setSettingsDraft] = useState<GameSettings | null>(null);
   const [showInvite, setShowInvite] = useState(false);
   const [handPage, setHandPage] = useState(0);
   const [throwOrigin, setThrowOrigin] = useState<{ x: number; y: number }>({ x: 0, y: 120 });
   const [activeHype, setActiveHype] = useState<WiaOutcome | null>(null);
+  const [flyingDraws, setFlyingDraws] = useState<Array<{
+    id: number;
+    toLeftPct: number;
+    toTopPct: number;
+    delayMs: number;
+  }>>([]);
 
   const prevPlayersRef = useRef<Record<string, number>>({});
   const prevTopCardIdRef = useRef<string | null>(null);
   const lastOutcomeAtRef = useRef<number>(0);
+  const drawAnimIdRef = useRef<number>(0);
 
   useEffect(() => {
     if (!game?.wia) { setSecondsLeft(0); return; }
@@ -787,6 +1090,43 @@ function RoomScreen({
       }
     }
 
+    // Spawn flying card backs from the top-right draw pile to every player who drew.
+    const newlyFlying: Array<{ id: number; toLeftPct: number; toTopPct: number; delayMs: number }> = [];
+    for (const player of game.players) {
+      const prevCount = prevCounts[player.id];
+      if (prevCount === undefined || player.cardCount <= prevCount) continue;
+      const gained = Math.min(6, player.cardCount - prevCount);
+      let toLeftPct = 50;
+      let toTopPct = 104;
+      if (player.id !== myId) {
+        const oppIdx = opponents.findIndex(item => item.id === player.id);
+        if (oppIdx >= 0 && useArcSeating) {
+          const seat = computeSeat(oppIdx, opponents.length);
+          toLeftPct = seat.leftPct;
+          toTopPct = seat.topPct;
+        } else {
+          toLeftPct = 28;
+          toTopPct = 8;
+        }
+      }
+      for (let i = 0; i < gained; i += 1) {
+        drawAnimIdRef.current += 1;
+        newlyFlying.push({
+          id: drawAnimIdRef.current,
+          toLeftPct,
+          toTopPct,
+          delayMs: i * 140,
+        });
+      }
+    }
+    if (newlyFlying.length > 0) {
+      const addedIds = new Set(newlyFlying.map(item => item.id));
+      setFlyingDraws(current => [...current, ...newlyFlying]);
+      window.setTimeout(() => {
+        setFlyingDraws(current => current.filter(item => !addedIds.has(item.id)));
+      }, 2_100);
+    }
+
     const updatedCounts: Record<string, number> = {};
     for (const player of game.players) updatedCounts[player.id] = player.cardCount;
     prevPlayersRef.current = updatedCounts;
@@ -799,11 +1139,26 @@ function RoomScreen({
     setHandPage(prev => Math.min(prev, totalPages - 1));
   }, [totalPages]);
 
+  // Drive the 3-stage VAR animation: 0–1s callout, 1–3s shuffle, 3–5s result tick/cross.
+  useEffect(() => {
+    const vc = game?.varChallenge;
+    if (!vc || game?.phase !== 'var') return;
+    const syncStage = () => {
+      const elapsed = Date.now() - vc.startedAt;
+      if (elapsed < 1_000) setVarStage('call');
+      else if (elapsed < 3_000) setVarStage('shuffle');
+      else setVarStage('result');
+    };
+    syncStage();
+    const timer = window.setInterval(syncStage, 120);
+    return () => window.clearInterval(timer);
+  }, [game?.phase, game?.varChallenge?.startedAt]);
+
   // Clear selection if turn ends or selected card is no longer valid/in hand.
   useEffect(() => {
     if (!game || !selectedCardId) return;
     const card = hand.find(item => item.id === selectedCardId);
-    if (!card || !canPlay(card, game, hand, game.currentPlayerId === myId)) {
+    if (!card || !canPlay(card, game, hand, game.currentPlayerId === myId, myId)) {
       setSelectedCardId(null);
     }
   }, [game, hand, myId, selectedCardId]);
@@ -826,9 +1181,18 @@ function RoomScreen({
   const rightHiddenCount = hand.length - endIndex;
 
   const selectedCard = selectedCardId ? hand.find(card => card.id === selectedCardId) ?? null : null;
-  const canPlaySelected = Boolean(selectedCard && canPlay(selectedCard, game, hand, myTurn) && !finished);
+  const canPlaySelected = Boolean(selectedCard && canPlay(selectedCard, game, hand, myTurn, myId) && !finished);
   const canDrawNow = Boolean(myTurn && game.phase === 'turn' && !finished && (!game.hasDrawnThisTurn || game.pendingDraw > 0));
-  const canEndTurn = Boolean(myTurn && game.phase === 'turn' && game.pendingDraw === 0 && !finished);
+  const canEndTurn = Boolean(myTurn && game.phase === 'turn' && game.pendingDraw === 0 && game.hasDrawnThisTurn && !finished);
+  const canCallVar = Boolean(
+    game.settings.varRule &&
+    myTurn &&
+    game.phase === 'turn' &&
+    !finished &&
+    game.pendingDraw > 0 &&
+    game.lastPlayedBy &&
+    game.lastPlayedBy !== myId,
+  );
   const topTiltDeg = getSeatTiltDeg(game.lastPlayedBy, myId, opponents, useArcSeating);
   const prevTiltDeg = getSeatTiltDeg(game.previousPlayedBy, myId, opponents, useArcSeating);
   const drawMode = game.settings.drawMode ?? 'draw-1';
@@ -848,8 +1212,21 @@ function RoomScreen({
       setSelectedWild(card);
       return;
     }
+    const swapOn7 = game && (game.settings.handSwap === 'only-7' || game.settings.handSwap === 'both');
+    if (swapOn7 && card.face === '7' && hand.length > 1 && opponents.length > 0) {
+      setSelectedSwapCard(card);
+      return;
+    }
     setSelectedCardId(null);
     await gameStore.act({ type: 'PLAY_CARD', cardId: card.id });
+  }
+
+  async function confirmSwapTarget(targetId: string) {
+    if (!selectedSwapCard) return;
+    const card = selectedSwapCard;
+    setSelectedSwapCard(null);
+    setSelectedCardId(null);
+    await gameStore.act({ type: 'PLAY_CARD', cardId: card.id, swapTargetId: targetId });
   }
 
   async function onCardClick(card: Card, playable: boolean) {
@@ -883,6 +1260,14 @@ function RoomScreen({
     await gameStore.act({ type: 'SET_BACKGROUND', background });
   }
 
+  async function applyAvatar(next: string) {
+    onUpdateAvatar(next);
+    await gameStore.act({ type: 'SET_AVATAR', avatar: next });
+  }
+
+  const me = game.players.find(player => player.id === myId);
+  const myAvatar = me?.avatar ?? localAvatar;
+
   return (
     <main className="room-shell" style={background}>
       {game.background.type === 'image' && game.background.value && (
@@ -901,6 +1286,9 @@ function RoomScreen({
         <div className="room-header-right">
           <span className={`connection-status ${snapshot.connected ? 'online' : 'offline'}`}>{snapshot.connected ? <Wifi size={14} /> : <WifiOff size={14} />}{snapshot.connected ? 'Connected' : 'Reconnecting'}</span>
           <span className="header-player-count"><Users size={14} />{game.players.filter(player => player.connected).length}/{MAX_PLAYERS}</span>
+          <button className="avatar-header-btn" onClick={() => setAvatarOpen(true)} title="Change your avatar" aria-label="Change your avatar">
+            <PlayerAvatar name={me?.name ?? snapshot.playerName} avatar={myAvatar || undefined} index={0} />
+          </button>
           <button className="icon-button header-action" onClick={onOpenTheme} title="Change room background" disabled={!isHost}><Palette size={17} /></button>
           <button className="icon-button header-action" onClick={() => setRulesOpen(!rulesOpen)} title="Room rules"><Settings2 size={17} /></button>
           <button className="icon-button header-action" onClick={onLeave} title="Leave room"><DoorOpen size={17} /></button>
@@ -926,8 +1314,17 @@ function RoomScreen({
               <div className="lobby-player-list">
                 {game.players.map((player, index) => (
                   <div className="lobby-player-row" key={player.id}>
-                    <div className={`player-avatar avatar-${index % 6}`}>{initials(player.name)}</div>
+                    {player.id === myId ? (
+                      <button type="button" className="avatar-trigger-btn avatar-trigger-sm" onClick={() => setAvatarOpen(true)} title="Change your avatar">
+                        <PlayerAvatar name={player.name} avatar={player.avatar ?? (myAvatar || undefined)} index={index} />
+                      </button>
+                    ) : (
+                      <PlayerAvatar name={player.name} avatar={player.avatar} index={index} />
+                    )}
                     <div className="player-name-stack"><strong>{player.name}{player.id === myId ? ' (you)' : ''}</strong><span>{player.connected ? 'At the table' : 'Disconnected'}</span></div>
+                    {player.id === myId && (
+                      <button type="button" className="lobby-avatar-btn" onClick={() => setAvatarOpen(true)}>Avatar</button>
+                    )}
                     {player.isHost && <span className="host-label"><Crown size={12} /> HOST</span>}
                     <span className={`presence-dot ${player.connected ? 'online' : ''}`} />
                   </div>
@@ -961,13 +1358,71 @@ function RoomScreen({
             <button className="small-rules-button" onClick={() => setRulesOpen(!rulesOpen)}><CircleHelp size={14} /> Rules</button>
           </div>
 
-          {rulesOpen && <div className="rules-popover"><button className="popover-close" onClick={() => setRulesOpen(false)}><X size={14} /></button><strong>House rules</strong><p>Stacking: {game.settings.stacking === 'none' ? 'Off' : game.settings.stacking === 'unrestricted' ? 'No restriction' : 'Same number or same color'}.</p><p>Final card: {game.settings.lastCard === 'any' ? 'Any card' : game.settings.lastCard === 'number' ? 'Number only' : 'Utility only'}.</p><p>Draw rule: {drawModeLabel(drawMode)}.</p><p>Wia timer: {game.settings.wiaSeconds} seconds.</p></div>}
+          {rulesOpen && (
+            <div className="rules-popover" role="dialog" aria-label="Active house rules">
+              <button className="popover-close" onClick={() => setRulesOpen(false)} aria-label="Close rules"><X size={14} /></button>
+              <strong>Active rules</strong>
+              <p>
+                <b>Stacking:</b>{' '}
+                {game.settings.stacking === 'none'
+                  ? 'Off — pending +2 / +4 must be drawn immediately.'
+                  : game.settings.stacking === 'unrestricted'
+                    ? 'No restriction — any +2 or +4 can stack on any +2 / +4.'
+                    : 'Same number or same active color only.'}
+              </p>
+              <p>
+                <b>Final card:</b>{' '}
+                {game.settings.lastCard === 'any'
+                  ? 'Any legal card can win the round.'
+                  : game.settings.lastCard === 'number'
+                    ? 'Must win on a number card (0–9).'
+                    : 'Must win on a utility card (Skip, No U, +2, Wild, or +4).'}
+              </p>
+              <p>
+                <b>Draw rule:</b>{' '}
+                {drawMode === 'match-color'
+                  ? 'Draw until matching the active color (or Wild / +4). Colored utility cards keep drawing if they do not match.'
+                  : drawMode === 'until-playable'
+                    ? 'Draw until you pull a playable card (Wild / +4 count as playable).'
+                    : 'Draw 1 card per turn.'}{' '}
+                You keep your turn after drawing and must draw or play a card to end your turn.
+              </p>
+              <p>
+                <b>No U (⇄):</b> Reverses direction (acts as Skip with 2 players). On a stacked +2 / +4, bounces the whole stack back to the last player who stacked.
+              </p>
+              <p>
+                <b>Handswap:</b>{' '}
+                {(game.settings.handSwap ?? 'off') === 'only-7'
+                  ? 'Only 7 — playing a 7 lets you swap hands with any player.'
+                  : (game.settings.handSwap ?? 'off') === 'only-0'
+                    ? 'Only 0 — playing a 0 rotates every hand in the current direction.'
+                    : (game.settings.handSwap ?? 'off') === 'both'
+                      ? 'Both 7 & 0 — 7 swaps with a chosen player; 0 rotates every hand.'
+                      : 'Off.'}
+              </p>
+              <p>
+                <b>Jump In:</b>{' '}
+                {game.settings.jumpIn
+                  ? 'On — drop an identical color & number card out of turn to hijack play.'
+                  : 'Off.'}
+              </p>
+              <p>
+                <b>VAR:</b>{' '}
+                {game.settings.varRule
+                  ? 'On — challenge the last +2 / +4 play. If they had another playable card, they draw it; otherwise you draw it +2 and end your turn.'
+                  : 'Off.'}
+              </p>
+              <p>
+                <b>Wia timer:</b> {game.settings.wiaSeconds} seconds to call WIA! before others press CATCH!.
+              </p>
+            </div>
+          )}
 
           {!useArcSeating && opponents.length > 0 && (
             <div className="opponents-strip" aria-label="Players in this game">
               {opponents.map((player, index) => (
                 <div className={`opponent-chip ${player.id === game.currentPlayerId ? 'is-active' : ''} ${!player.connected ? 'is-away' : ''}`} key={player.id}>
-                  <div className={`player-avatar avatar-${index % 6}`}>{initials(player.name)}</div>
+                  <PlayerAvatar name={player.name} avatar={player.avatar} index={index} />
                   <div className="opponent-info"><strong>{player.name}</strong><span>{player.cardCount} cards</span></div>
                   {player.id === game.currentPlayerId && <span className="turn-pip" />}
                   {player.cardCount === 1 && <span className="one-card-dot" title="One card left" />}
@@ -976,8 +1431,48 @@ function RoomScreen({
             </div>
           )}
 
-          <div className={`table-stage ${useArcSeating ? 'has-arc-seats' : ''}`}>
+          <div className={`table-stage ${useArcSeating ? 'has-arc-seats' : ''} ${game.activeColor ? `table-color-${game.activeColor}` : ''}`}>
             <div className="table-glow" />
+
+            {/* Animated direction ring showing clockwise or counter-clockwise flow */}
+            <div
+              className={`table-direction-orbit ${game.direction === -1 ? 'is-ccw' : 'is-cw'}`}
+              aria-hidden="true"
+            >
+              <svg viewBox="0 0 200 120" className="direction-orbit-svg">
+                <ellipse
+                  cx="100"
+                  cy="60"
+                  rx="82"
+                  ry="44"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeDasharray="10 10"
+                />
+              </svg>
+              <span className="orbit-chevron orbit-chevron-top">›</span>
+              <span className="orbit-chevron orbit-chevron-bottom">‹</span>
+            </div>
+
+            {/* Flying drawn cards traveling from top-right pile to drawing player */}
+            {flyingDraws.length > 0 && (
+              <div className="flying-draw-layer" aria-hidden="true">
+                {flyingDraws.map(item => (
+                  <div
+                    key={item.id}
+                    className="flying-draw-card"
+                    style={{
+                      '--to-left': `${item.toLeftPct}%`,
+                      '--to-top': `${item.toTopPct}%`,
+                      animationDelay: `${item.delayMs}ms`,
+                    } as CSSProperties}
+                  >
+                    <CardBack small />
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* Draw pile pinned to top-right corner */}
             <div className="draw-pile-corner">
@@ -1002,7 +1497,7 @@ function RoomScreen({
                   className={`table-seat ${player.id === game.currentPlayerId ? 'is-active' : ''} ${!player.connected ? 'is-away' : ''}`}
                   style={{ left: `${seat.leftPct}%`, top: `${seat.topPct}%` }}
                 >
-                  <div className={`player-avatar avatar-${index % 6}`}>{initials(player.name)}</div>
+                  <PlayerAvatar name={player.name} avatar={player.avatar} index={index} />
                   <div className="opponent-info"><strong>{player.name}</strong><span>{player.cardCount} cards</span></div>
                   {player.id === game.currentPlayerId && <span className="turn-pip" />}
                   {player.cardCount === 1 && <span className="one-card-dot" title="One card left" />}
@@ -1015,6 +1510,70 @@ function RoomScreen({
             </div>
 
             {game.pendingDraw > 0 && <div className="stack-alert"><span className="stack-alert-value">+{game.pendingDraw}</span><span>cards waiting — stack or draw</span></div>}
+
+            {/* 2-second big center NO U bounce animation */}
+            {game.phase === 'nou' && game.noUEffect && (
+              <div className="nou-cinema-overlay" key={game.noUEffect.startedAt} aria-live="assertive">
+                <div className="nou-cinema-burst" aria-hidden="true" />
+                <div className="nou-cinema-card">
+                  <CardView card={game.noUEffect.card} />
+                </div>
+                <div className="nou-cinema-caption">
+                  <strong>NO U!</strong>
+                  <span>{game.noUEffect.actorName} bounced +{game.noUEffect.penalty} back to {game.noUEffect.targetName}!</span>
+                </div>
+              </div>
+            )}
+
+            {/* 5-second 3-stage VAR animation: 1s call -> 2s shuffle -> 2s green V / red X */}
+            {game.phase === 'var' && game.varChallenge && (
+              <div className={`var-cinema-overlay stage-${varStage}`} key={game.varChallenge.startedAt} aria-live="assertive">
+                {varStage === 'call' && (() => {
+                  const callerIdx = opponents.findIndex(p => p.id === game.varChallenge!.challengerId);
+                  const callerSeat = game.varChallenge!.challengerId === myId
+                    ? { leftPct: 50, topPct: 86 }
+                    : callerIdx >= 0 && useArcSeating
+                      ? computeSeat(callerIdx, opponents.length)
+                      : { leftPct: 50, topPct: 30 };
+                  return (
+                    <div
+                      className="var-callout-badge"
+                      style={{ left: `${callerSeat.leftPct}%`, top: `${callerSeat.topPct}%` }}
+                    >
+                      <span className="var-card-chip">VAR</span>
+                      <strong>{game.varChallenge.challengerName} called VAR!</strong>
+                    </div>
+                  );
+                })()}
+
+                {varStage === 'shuffle' && (
+                  <div className="var-shuffle-box">
+                    <div className="var-shuffle-fan" aria-hidden="true">
+                      <span className="var-s-card s1" />
+                      <span className="var-s-card s2" />
+                      <span className="var-s-card s3" />
+                      <span className="var-s-card s4" />
+                    </div>
+                    <strong>Checking {game.varChallenge.targetName}&apos;s hand…</strong>
+                    <span>Looking for another playable card</span>
+                  </div>
+                )}
+
+                {varStage === 'result' && (
+                  <div className={`var-result-badge ${game.varChallenge.hasPlayable ? 'is-valid' : 'is-denied'}`}>
+                    <div className="var-result-icon" aria-hidden="true">
+                      {game.varChallenge.hasPlayable ? '✓' : '✕'}
+                    </div>
+                    <strong>{game.varChallenge.hasPlayable ? 'PLAYABLE CARD FOUND!' : 'NO PLAYABLE CARD!'}</strong>
+                    <span>
+                      {game.varChallenge.hasPlayable
+                        ? `${game.varChallenge.targetName} draws +${game.varChallenge.penalty}!`
+                        : `${game.varChallenge.challengerName} draws +${game.varChallenge.penalty + 2} (${game.varChallenge.penalty}+2)!`}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
 
             {activeHype && (
               <div className={`wia-hype-overlay hype-${activeHype.kind}`} key={activeHype.at} aria-live="assertive">
@@ -1072,7 +1631,10 @@ function RoomScreen({
             </div>
 
             <div className="table-bottom-info">
-              <span className="round-direction"><RotateCcw size={13} className={game.direction === -1 ? 'reverse-direction' : ''} /> {game.direction === 1 ? 'Clockwise' : 'Counter-clockwise'}</span>
+              <span className={`round-direction ${game.direction === -1 ? 'is-ccw' : 'is-cw'}`}>
+                <RotateCcw size={14} className={game.direction === 1 ? 'spin-cw-slow' : 'spin-ccw-slow'} />
+                {game.direction === 1 ? 'Clockwise ↻' : 'Counter-clockwise ↺'}
+              </span>
               <span className="last-event">{game.lastEvent}</span>
             </div>
           </div>
@@ -1081,8 +1643,8 @@ function RoomScreen({
             <div className="winner-banner"><div className="winner-cup"><Trophy size={22} /></div><div><span className="eyebrow">ROUND WINNER</span><strong>{game.players.find(player => player.id === game.winnerId)?.name ?? 'Player'}</strong></div>{isHost && <button className="button-primary" onClick={() => gameStore.act({ type: 'RESET_ROUND' })}>Play again <RotateCcw size={15} /></button>}</div>
           )}
 
-          {/* Big middle-bottom action bar: Draw + Play + reserved WIA/CATCH slot */}
-          <div className="table-action-bar">
+          {/* Big middle-bottom action bar: Draw + Play + reserved WIA/CATCH slot + optional VAR */}
+          <div className={`table-action-bar ${game.settings.varRule ? 'has-var-slot' : ''}`}>
             <button
               className="button-secondary action-pill draw-action"
               disabled={!canDrawNow}
@@ -1098,8 +1660,19 @@ function RoomScreen({
               onClick={playSelectedCard}
             >
               <Play size={17} />
-              <span>{selectedCard ? 'Play card' : 'Select a card'}</span>
+              <span>{selectedCard ? (myTurn ? 'Play card' : 'Jump In!') : 'Select a card'}</span>
             </button>
+
+            {game.settings.varRule && (
+              <button
+                className={`button-secondary action-pill var-action ${canCallVar ? 'is-ready' : ''}`}
+                disabled={!canCallVar}
+                onClick={() => gameStore.act({ type: 'VAR_CHALLENGE' })}
+                title="Challenge the last +2 / +4 play"
+              >
+                <span>VAR</span>
+              </button>
+            )}
 
             <div className="wia-slot">
               {game.wia ? (
@@ -1150,7 +1723,7 @@ function RoomScreen({
 
               <div className="hand-fan-arc">
                 {visibleCards.map((card, index) => {
-                  const playable = canPlay(card, game, hand, myTurn);
+                  const playable = canPlay(card, game, hand, myTurn, myId);
                   const isSelected = selectedCardId === card.id;
                   const count = visibleCards.length;
                   const mid = (count - 1) / 2;
@@ -1198,7 +1771,34 @@ function RoomScreen({
       )}
 
       {selectedWild && <div className="modal-backdrop"><section className="modal-card wild-modal"><div className="modal-heading"><div><span className="eyebrow">WILD CARD</span><h2>Choose a color</h2></div><button className="icon-button" onClick={() => setSelectedWild(null)}><X size={18} /></button></div><div className="wild-colors">{(['red', 'yellow', 'green', 'blue'] as NormalColor[]).map(color => <button key={color} className={`wild-color-button ${color}`} onClick={() => chooseWild(color)}><span />{color}</button>)}</div></section></div>}
+      {selectedSwapCard && (
+        <div className="modal-backdrop">
+          <section className="modal-card swap-modal" role="dialog" aria-modal="true" aria-labelledby="swap-title">
+            <div className="modal-heading">
+              <div><span className="eyebrow">HANDSWAP · 7</span><h2 id="swap-title">Swap hands with…</h2></div>
+              <button className="icon-button" onClick={() => setSelectedSwapCard(null)} aria-label="Cancel"><X size={18} /></button>
+            </div>
+            <div className="swap-player-list">
+              {opponents.map((player, index) => (
+                <button key={player.id} className="swap-player-option" onClick={() => void confirmSwapTarget(player.id)}>
+                  <PlayerAvatar name={player.name} avatar={player.avatar} index={index} />
+                  <div><strong>{player.name}</strong><span>{player.cardCount} card{player.cardCount === 1 ? '' : 's'}</span></div>
+                  <ArrowRight size={15} />
+                </button>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
       {themeOpen && <BackgroundEditor value={game.background} onApply={applyBackground} onClose={onCloseTheme} />}
+      {avatarOpen && (
+        <AvatarEditor
+          name={me?.name ?? snapshot.playerName}
+          value={myAvatar}
+          onApply={next => void applyAvatar(next)}
+          onClose={() => setAvatarOpen(false)}
+        />
+      )}
     </main>
   );
 }

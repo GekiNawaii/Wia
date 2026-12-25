@@ -4,11 +4,14 @@ import type {
   CardColor,
   CardFace,
   GameSettings,
+  HandSwapRule,
+  NoUEffect,
   NormalColor,
   PlayerIntent,
   PublicGameState,
   PublicPlayer,
   RoomBackground,
+  VarChallenge,
   WiaOutcome,
 } from '../types';
 
@@ -20,6 +23,9 @@ export const DEFAULT_SETTINGS: GameSettings = {
   stacking: 'same-number-or-color',
   lastCard: 'number',
   drawMode: 'draw-1',
+  handSwap: 'off',
+  jumpIn: false,
+  varRule: false,
   wiaSeconds: 3,
   startingHand: 7,
 };
@@ -32,6 +38,7 @@ export const DEFAULT_BACKGROUND: RoomBackground = {
 interface InternalPlayer {
   id: string;
   name: string;
+  avatar?: string;
   connected: boolean;
   joinedAt: number;
 }
@@ -46,6 +53,7 @@ export interface EngineMutation {
   result: ActionResult;
   changedHands: string[];
   wiaStarted: boolean;
+  timedPhase?: 'var' | 'nou' | null;
 }
 
 export interface PersistedEngineState {
@@ -65,8 +73,11 @@ export interface PersistedEngineState {
   turnIndex: number;
   pendingDraw: number;
   activeColor: NormalColor | null;
+  previousActiveColor?: NormalColor | null;
   phase: PublicGameState['phase'];
   wia: WiaState | null;
+  varChallenge?: VarChallenge | null;
+  noUEffect?: NoUEffect | null;
   pendingAdvanceSteps: number;
   hasDrawnThisTurn: boolean;
   winnerId: string | null;
@@ -124,7 +135,7 @@ function describeCard(card: Card): string {
   const face: Record<CardFace, string> = {
     '0': '0', '1': '1', '2': '2', '3': '3', '4': '4', '5': '5',
     '6': '6', '7': '7', '8': '8', '9': '9',
-    skip: 'Skip', reverse: 'Reverse', draw2: '+2', wild: 'Wild', wild4: '+4',
+    skip: 'Skip', reverse: 'No U', draw2: '+2', wild: 'Wild', wild4: '+4',
   };
   return `${face[card.face]}${card.color === 'wild' ? '' : ` ${card.color}`}`;
 }
@@ -140,18 +151,42 @@ function cleanSettings(settings: Partial<GameSettings>): GameSettings {
     settings.drawMode === 'match-color' || settings.drawMode === 'until-playable'
       ? settings.drawMode
       : 'draw-1';
+  const handSwap: HandSwapRule =
+    settings.handSwap === 'only-7' || settings.handSwap === 'only-0' || settings.handSwap === 'both'
+      ? settings.handSwap
+      : 'off';
   const rawSeconds = Number(settings.wiaSeconds ?? 3);
   const wiaSeconds = ([2, 3, 4, 5].includes(rawSeconds) ? rawSeconds : 3) as GameSettings['wiaSeconds'];
   return {
     stacking,
     lastCard,
     drawMode,
+    handSwap,
+    jumpIn: Boolean(settings.jumpIn),
+    varRule: Boolean(settings.varRule),
     wiaSeconds,
     startingHand: Math.min(12, Math.max(3, Number(settings.startingHand ?? 7))),
   };
 }
 
 const MAX_BG_DATA_URL_LENGTH = 350_000;
+const MAX_AVATAR_DATA_URL_LENGTH = 65_000;
+
+export function cleanAvatar(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const value = raw.trim();
+  if (!value) return undefined;
+  if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(value) && value.length <= MAX_AVATAR_DATA_URL_LENGTH) {
+    return value;
+  }
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' || url.protocol === 'http:') return url.href;
+  } catch {
+    // Invalid URL.
+  }
+  return undefined;
+}
 
 function cleanBackground(background: RoomBackground): RoomBackground {
   if (background.type === 'color') {
@@ -188,8 +223,11 @@ export class GameEngine {
   private turnIndex = 0;
   private pendingDraw = 0;
   private activeColor: NormalColor | null = null;
+  private previousActiveColor: NormalColor | null = null;
   private phase: PublicGameState['phase'] = 'turn';
   private wia: WiaState | null = null;
+  private varChallenge: VarChallenge | null = null;
+  private noUEffect: NoUEffect | null = null;
   private pendingAdvanceSteps = 1;
   private hasDrawnThisTurn = false;
   private winnerId: string | null = null;
@@ -200,13 +238,13 @@ export class GameEngine {
   private version = 1;
   private deckPackCount = 0;
 
-  constructor(roomId: string, hostId: string, hostName: string, settings: Partial<GameSettings>, background = DEFAULT_BACKGROUND) {
+  constructor(roomId: string, hostId: string, hostName: string, settings: Partial<GameSettings>, background = DEFAULT_BACKGROUND, hostAvatar?: string) {
     this.roomId = roomId;
     this.hostId = hostId;
     this.settings = cleanSettings(settings);
     this.background = cleanBackground(background);
     this.lastEvent = `${hostName} opened the room.`;
-    this.addPlayer(hostId, hostName, true);
+    this.addPlayer(hostId, hostName, true, hostAvatar);
   }
 
   getHand(playerId: string): Card[] {
@@ -237,8 +275,11 @@ export class GameEngine {
       turnIndex: this.turnIndex,
       pendingDraw: this.pendingDraw,
       activeColor: this.activeColor,
+      previousActiveColor: this.previousActiveColor,
       phase: this.phase,
       wia: this.wia ? { ...this.wia } : null,
+      varChallenge: this.varChallenge ? { ...this.varChallenge } : null,
+      noUEffect: this.noUEffect ? { ...this.noUEffect, card: { ...this.noUEffect.card } } : null,
       pendingAdvanceSteps: this.pendingAdvanceSteps,
       hasDrawnThisTurn: this.hasDrawnThisTurn,
       winnerId: this.winnerId,
@@ -269,6 +310,7 @@ export class GameEngine {
         {
           id: player.id,
           name: String(player.name ?? 'Player').slice(0, 18) || 'Player',
+          ...(cleanAvatar(player.avatar) ? { avatar: cleanAvatar(player.avatar) } : {}),
           connected: player.id === saved.hostId,
           joinedAt: Number(player.joinedAt) || Date.now(),
         },
@@ -288,7 +330,17 @@ export class GameEngine {
     engine.turnIndex = Math.max(0, Math.min(Math.max(0, engine.turnOrder.length - 1), Number(saved.turnIndex) || 0));
     engine.pendingDraw = Math.max(0, Number(saved.pendingDraw) || 0);
     engine.activeColor = isNormalColor(saved.activeColor) ? saved.activeColor : null;
-    engine.phase = saved.phase === 'wia' && saved.wia ? 'wia' : 'turn';
+    engine.previousActiveColor = isNormalColor(saved.previousActiveColor) ? saved.previousActiveColor : null;
+    engine.varChallenge = saved.varChallenge ? { ...saved.varChallenge } : null;
+    engine.noUEffect = saved.noUEffect ? { ...saved.noUEffect, card: { ...saved.noUEffect.card } } : null;
+    engine.phase =
+      saved.phase === 'wia' && saved.wia
+        ? 'wia'
+        : saved.phase === 'var' && engine.varChallenge
+          ? 'var'
+          : saved.phase === 'nou' && engine.noUEffect
+            ? 'nou'
+            : 'turn';
     engine.wia = engine.phase === 'wia' && saved.wia ? { ...saved.wia } : null;
     engine.pendingAdvanceSteps = Math.max(1, Number(saved.pendingAdvanceSteps) || 1);
     engine.hasDrawnThisTurn = Boolean(saved.hasDrawnThisTurn);
@@ -302,12 +354,14 @@ export class GameEngine {
     return engine;
   }
 
-  addPlayer(playerId: string, name: string, connected = true): boolean {
+  addPlayer(playerId: string, name: string, connected = true, avatar?: string): boolean {
     const safeName = name.trim().slice(0, 18) || 'Player';
+    const safeAvatar = cleanAvatar(avatar);
     const existing = this.players.get(playerId);
     if (existing) {
       existing.name = safeName;
       existing.connected = connected;
+      if (avatar !== undefined) existing.avatar = safeAvatar;
       this.touch(`${safeName} reconnected.`);
       return false;
     }
@@ -315,6 +369,7 @@ export class GameEngine {
     const player: InternalPlayer = {
       id: playerId,
       name: safeName,
+      ...(safeAvatar ? { avatar: safeAvatar } : {}),
       connected,
       joinedAt: Date.now(),
     };
@@ -356,6 +411,22 @@ export class GameEngine {
     return null;
   }
 
+  updateAvatar(actorId: string, avatar: string): string | null {
+    const player = this.players.get(actorId);
+    if (!player) return 'Player not found.';
+    const trimmed = String(avatar ?? '').trim();
+    if (!trimmed) {
+      delete player.avatar;
+      this.touch(`${player.name} cleared their avatar.`);
+      return null;
+    }
+    const safe = cleanAvatar(trimmed);
+    if (!safe) return 'Use a valid http:// or https:// image URL, or a smaller local image.';
+    player.avatar = safe;
+    this.touch(`${player.name} updated their avatar.`);
+    return null;
+  }
+
   start(actorId: string): string | null {
     if (actorId !== this.hostId) return 'Only the room creator can start the game.';
     if (this.status !== 'lobby') return 'This game has already started.';
@@ -368,8 +439,11 @@ export class GameEngine {
     this.direction = 1;
     this.pendingDraw = 0;
     this.activeColor = null;
+    this.previousActiveColor = null;
     this.phase = 'turn';
     this.wia = null;
+    this.varChallenge = null;
+    this.noUEffect = null;
     this.wiaOutcome = null;
     this.winnerId = null;
     this.lastPlayedBy = null;
@@ -413,8 +487,12 @@ export class GameEngine {
         const error = this.updateBackground(actorId, intent.background);
         return error ? fail(error) : { result: { ok: true }, changedHands: [], wiaStarted: false };
       }
+      case 'SET_AVATAR': {
+        const error = this.updateAvatar(actorId, intent.avatar);
+        return error ? fail(error) : { result: { ok: true }, changedHands: [], wiaStarted: false };
+      }
       case 'PLAY_CARD':
-        return this.playCard(actorId, intent.cardId, intent.chosenColor);
+        return this.playCard(actorId, intent.cardId, intent.chosenColor, intent.swapTargetId);
       case 'DRAW_CARDS':
         return this.drawCards(actorId);
       case 'END_TURN':
@@ -423,11 +501,15 @@ export class GameEngine {
         return this.resolveWia(actorId, 'call');
       case 'WIA_CATCH':
         return this.resolveWia(actorId, 'catch');
+      case 'VAR_CHALLENGE':
+        return this.startVarChallenge(actorId);
       case 'RESET_ROUND': {
         if (actorId !== this.hostId) return fail('Only the room creator can reset the round.');
         this.status = 'lobby';
         this.phase = 'turn';
         this.wia = null;
+        this.varChallenge = null;
+        this.noUEffect = null;
         this.wiaOutcome = null;
         this.pendingDraw = 0;
         this.winnerId = null;
@@ -458,10 +540,48 @@ export class GameEngine {
     return { result: { ok: true }, changedHands: [targetId], wiaStarted: false };
   }
 
+  resolveVarTimeout(): EngineMutation {
+    if (this.phase !== 'var' || !this.varChallenge || Date.now() < this.varChallenge.resolveAt) {
+      return { result: { ok: false, error: 'VAR review is still in progress.' }, changedHands: [], wiaStarted: false };
+    }
+    const challenge = this.varChallenge;
+    this.varChallenge = null;
+    this.phase = 'turn';
+    this.pendingDraw = 0;
+
+    if (challenge.hasPlayable) {
+      this.drawIntoHand(challenge.targetId, challenge.penalty);
+      this.advanceTurn(1);
+      this.touch(`VAR CONFIRMED! ${challenge.targetName} had a playable card and drew ${challenge.penalty}.`);
+      return { result: { ok: true }, changedHands: [challenge.targetId], wiaStarted: false };
+    }
+
+    const totalPenalty = challenge.penalty + 2;
+    this.drawIntoHand(challenge.challengerId, totalPenalty);
+    this.advanceTurn(1);
+    this.touch(`VAR DENIED! ${challenge.challengerName} drew ${totalPenalty} (${challenge.penalty}+2) and ended their turn.`);
+    return { result: { ok: true }, changedHands: [challenge.challengerId], wiaStarted: false };
+  }
+
+  resolveNoUTimeout(): EngineMutation {
+    if (this.phase !== 'nou' || !this.noUEffect || Date.now() < this.noUEffect.resolveAt) {
+      return { result: { ok: false, error: 'No U animation is still playing.' }, changedHands: [], wiaStarted: false };
+    }
+    const effect = this.noUEffect;
+    this.noUEffect = null;
+    this.phase = 'turn';
+    this.pendingDraw = 0;
+    this.drawIntoHand(effect.targetId, effect.penalty);
+    this.advanceTurn(1);
+    this.touch(`NO U! ${effect.targetName} drew ${effect.penalty} card${effect.penalty === 1 ? '' : 's'}!`);
+    return { result: { ok: true }, changedHands: [effect.targetId], wiaStarted: false };
+  }
+
   publicState(): PublicGameState {
     const players: PublicPlayer[] = [...this.players.values()].map(player => ({
       id: player.id,
       name: player.name,
+      ...(player.avatar ? { avatar: player.avatar } : {}),
       cardCount: this.hands[player.id]?.length ?? 0,
       connected: player.connected,
       isHost: player.id === this.hostId,
@@ -488,6 +608,8 @@ export class GameEngine {
       phase: this.phase,
       wia: this.wia ? { playerId: this.wia.playerId, deadline: this.wia.deadline } : null,
       wiaOutcome: this.wiaOutcome ? { ...this.wiaOutcome } : null,
+      varChallenge: this.varChallenge ? { ...this.varChallenge } : null,
+      noUEffect: this.noUEffect ? { ...this.noUEffect, card: { ...this.noUEffect.card } } : null,
       winnerId: this.winnerId,
       hasDrawnThisTurn: this.hasDrawnThisTurn,
       lastEvent: this.lastEvent,
@@ -495,16 +617,28 @@ export class GameEngine {
     };
   }
 
-  private playCard(actorId: string, cardId: string, chosenColor?: NormalColor): EngineMutation {
+  private canJumpInWith(card: Card): boolean {
+    if (!this.settings.jumpIn || this.pendingDraw > 0 || this.phase !== 'turn') return false;
+    const top = this.discard.at(-1);
+    if (!top || !isNumber(card) || !isNumber(top)) return false;
+    return card.color === top.color && card.face === top.face;
+  }
+
+  private playCard(actorId: string, cardId: string, chosenColor?: NormalColor, swapTargetId?: string): EngineMutation {
     const fail = (error: string): EngineMutation => ({ result: { ok: false, error }, changedHands: [], wiaStarted: false });
     if (this.status !== 'playing') return fail('The game has not started.');
-    if (this.phase !== 'turn') return fail('Wait until the Wia challenge is resolved.');
-    if (this.currentPlayerId() !== actorId) return fail('It is not your turn.');
+    if (this.phase !== 'turn') return fail('Wait until the current action finishes.');
 
     const hand = this.hands[actorId] ?? [];
     const cardIndex = hand.findIndex(card => card.id === cardId);
     if (cardIndex < 0) return fail('That card is not in your hand.');
     const card = hand[cardIndex];
+    const isMyTurn = this.currentPlayerId() === actorId;
+    const isJumpIn = !isMyTurn && this.canJumpInWith(card);
+
+    if (!isMyTurn && !isJumpIn) {
+      return fail('It is not your turn.');
+    }
 
     if ((card.face === 'wild' || card.face === 'wild4') && !isNormalColor(chosenColor)) {
       return fail('Choose a color before playing a wild card.');
@@ -514,16 +648,34 @@ export class GameEngine {
       return fail(`Your final card must be ${required}.`);
     }
 
+    // No U (reverse) can bounce a pending stacked plus penalty back to the last player who stacked!
+    const isNoUBounce = this.pendingDraw > 0 && card.face === 'reverse' && Boolean(this.lastPlayedBy) && this.lastPlayedBy !== actorId;
+
     if (this.pendingDraw > 0) {
-      if (!this.canStack(card, chosenColor)) {
-        return fail('Play a compatible +2 / +4, or draw the pending cards.');
+      if (!isNoUBounce && !this.canStack(card, chosenColor)) {
+        return fail('Play a compatible +2 / +4, a No U card, or draw the pending cards.');
       }
-    } else if (!this.canPlayNormally(card)) {
+    } else if (!isJumpIn && !this.canPlayNormally(card)) {
       return fail('Match the active color or top card, or play a wild card.');
+    }
+
+    // Validate optional Handswap target for 7 when enabled and player won't win immediately.
+    const canSwap7 = (this.settings.handSwap === 'only-7' || this.settings.handSwap === 'both') && card.face === '7' && hand.length > 1;
+    const validSwapTarget = canSwap7 && swapTargetId && swapTargetId !== actorId && this.players.has(swapTargetId)
+      ? swapTargetId
+      : null;
+
+    if (isJumpIn) {
+      const jumpIndex = this.turnOrder.indexOf(actorId);
+      if (jumpIndex >= 0) this.turnIndex = jumpIndex;
     }
 
     const previousTurnIndex = this.turnIndex;
     const wasStacking = this.pendingDraw > 0;
+    const bouncedTargetId = isNoUBounce ? this.lastPlayedBy! : null;
+    const bouncedPenalty = isNoUBounce ? this.pendingDraw : 0;
+
+    this.previousActiveColor = this.activeColor;
     hand.splice(cardIndex, 1);
     this.discard.push(card);
     this.previousPlayedBy = this.lastPlayedBy;
@@ -531,6 +683,53 @@ export class GameEngine {
     this.activeColor = (card.face === 'wild' || card.face === 'wild4')
       ? chosenColor!
       : card.color as NormalColor;
+
+    const changedHands = new Set<string>([actorId]);
+    const playerName = this.players.get(actorId)?.name ?? 'A player';
+
+    // Handle No U stack bounce (2-second dramatic animation, then target draws & ends turn).
+    if (isNoUBounce && bouncedTargetId) {
+      this.direction = this.direction === 1 ? -1 : 1;
+      const targetName = this.players.get(bouncedTargetId)?.name ?? 'Player';
+      const now = Date.now();
+      this.phase = 'nou';
+      this.noUEffect = {
+        actorId,
+        actorName: playerName,
+        targetId: bouncedTargetId,
+        targetName,
+        card: { ...card },
+        penalty: bouncedPenalty,
+        startedAt: now,
+        resolveAt: now + 2_000,
+      };
+      this.touch(`${playerName} played NO U! Bouncing +${bouncedPenalty} back to ${targetName}!`);
+      return { result: { ok: true, hand: this.getHand(actorId) }, changedHands: [...changedHands], wiaStarted: false, timedPhase: 'nou' };
+    }
+
+    // Handle Handswap on 7 (swap with chosen player)
+    if (validSwapTarget) {
+      const myHand = this.hands[actorId] ?? [];
+      const targetHand = this.hands[validSwapTarget] ?? [];
+      this.hands[actorId] = targetHand;
+      this.hands[validSwapTarget] = myHand;
+      changedHands.add(validSwapTarget);
+    }
+
+    // Handle Handswap on 0 (rotate all connected hands around the table in current direction)
+    const rotateOn0 = (this.settings.handSwap === 'only-0' || this.settings.handSwap === 'both') && card.face === '0';
+    if (rotateOn0 && this.turnOrder.length > 1) {
+      const activeIds = this.turnOrder.filter(id => this.players.has(id));
+      if (activeIds.length > 1) {
+        const snapshotHands = activeIds.map(id => [...(this.hands[id] ?? [])]);
+        for (let i = 0; i < activeIds.length; i += 1) {
+          const destIndex = (i + this.direction + activeIds.length) % activeIds.length;
+          const destId = activeIds[destIndex];
+          this.hands[destId] = snapshotHands[i];
+          changedHands.add(destId);
+        }
+      }
+    }
 
     let advanceSteps = 1;
     if (card.face === 'draw2') this.pendingDraw += 2;
@@ -541,29 +740,75 @@ export class GameEngine {
       advanceSteps = this.turnOrder.length === 2 ? 2 : 1;
     }
 
-    const playerName = this.players.get(actorId)?.name ?? 'A player';
-    this.touch(`${playerName} played ${describeCard(card)}.`);
+    const extraNote = validSwapTarget
+      ? ` and swapped hands with ${this.players.get(validSwapTarget)?.name ?? 'a player'}`
+      : rotateOn0
+        ? ' and rotated all hands'
+        : '';
+    this.touch(`${playerName}${isJumpIn ? ' jumped in with' : ' played'} ${describeCard(card)}${extraNote}.`);
 
-    if (hand.length === 0) {
+    const remainingCount = this.hands[actorId]?.length ?? 0;
+    if (remainingCount === 0) {
       this.status = 'finished';
       this.winnerId = actorId;
       this.phase = 'turn';
       this.wia = null;
       this.touch(`${playerName} won the round!`);
-      return { result: { ok: true, hand: this.getHand(actorId) }, changedHands: [actorId], wiaStarted: false };
+      return { result: { ok: true, hand: this.getHand(actorId) }, changedHands: [...changedHands], wiaStarted: false };
     }
 
-    if (hand.length === 1) {
+    if (remainingCount === 1) {
       this.phase = 'wia';
       this.wia = { playerId: actorId, deadline: Date.now() + this.settings.wiaSeconds * 1000, advanceSteps };
       this.pendingAdvanceSteps = advanceSteps;
       this.turnIndex = previousTurnIndex;
       this.touch(`${playerName} has one card left — call Wia!`);
-      return { result: { ok: true, hand: this.getHand(actorId) }, changedHands: [actorId], wiaStarted: true };
+      return { result: { ok: true, hand: this.getHand(actorId) }, changedHands: [...changedHands], wiaStarted: true };
     }
 
     this.advanceTurn(advanceSteps);
-    return { result: { ok: true, hand: this.getHand(actorId) }, changedHands: [actorId], wiaStarted: false };
+    return { result: { ok: true, hand: this.getHand(actorId) }, changedHands: [...changedHands], wiaStarted: false };
+  }
+
+  private startVarChallenge(actorId: string): EngineMutation {
+    const fail = (error: string): EngineMutation => ({ result: { ok: false, error }, changedHands: [], wiaStarted: false });
+    if (!this.settings.varRule) return fail('VAR rule is not enabled.');
+    if (this.status !== 'playing') return fail('The game has not started.');
+    if (this.phase !== 'turn') return fail('Wait until the current action finishes.');
+    if (this.currentPlayerId() !== actorId) return fail('It is not your turn.');
+    if (this.pendingDraw <= 0) return fail('You can only call VAR when facing a draw penalty.');
+    const targetId = this.lastPlayedBy;
+    if (!targetId || targetId === actorId || !this.players.has(targetId)) {
+      return fail('No player to challenge with VAR.');
+    }
+
+    const prevCard = this.discard.length >= 2 ? this.discard[this.discard.length - 2] : null;
+    const prevColor = this.previousActiveColor ?? (prevCard && prevCard.color !== 'wild' ? prevCard.color as NormalColor : null);
+    const targetHand = this.hands[targetId] ?? [];
+    // Check if the challenged player had ANY other playable card (excluding draw2 / wild4 plus cards).
+    const hasPlayable = targetHand.some(card => {
+      if (card.face === 'draw2' || card.face === 'wild4') return false;
+      if (card.face === 'wild') return true;
+      if (!prevCard || !prevColor) return true;
+      return card.color === prevColor || card.face === prevCard.face;
+    });
+
+    const challengerName = this.players.get(actorId)?.name ?? 'Player';
+    const targetName = this.players.get(targetId)?.name ?? 'Player';
+    const now = Date.now();
+    this.phase = 'var';
+    this.varChallenge = {
+      challengerId: actorId,
+      challengerName,
+      targetId,
+      targetName,
+      hasPlayable,
+      penalty: this.pendingDraw,
+      startedAt: now,
+      resolveAt: now + 5_000, // 1s VAR call + 2s shuffle + 2s result reveal
+    };
+    this.touch(`${challengerName} called VAR on ${targetName}!`);
+    return { result: { ok: true }, changedHands: [], wiaStarted: false, timedPhase: 'var' };
   }
 
   private drawCards(actorId: string): EngineMutation {
@@ -618,9 +863,10 @@ export class GameEngine {
   private endTurn(actorId: string): EngineMutation {
     const fail = (error: string): EngineMutation => ({ result: { ok: false, error }, changedHands: [], wiaStarted: false });
     if (this.status !== 'playing') return fail('The game has not started.');
-    if (this.phase !== 'turn') return fail('Wait until the Wia challenge is resolved.');
+    if (this.phase !== 'turn') return fail('Wait until the current action finishes.');
     if (this.currentPlayerId() !== actorId) return fail('It is not your turn.');
     if (this.pendingDraw > 0) return fail(`You must draw ${this.pendingDraw} cards or stack a draw card first.`);
+    if (!this.hasDrawnThisTurn) return fail('Draw or play a card before ending your turn.');
     this.advanceTurn(1);
     this.touch(`${this.players.get(actorId)?.name ?? 'A player'} ended their turn.`);
     return { result: { ok: true }, changedHands: [], wiaStarted: false };

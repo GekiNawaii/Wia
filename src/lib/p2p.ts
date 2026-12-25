@@ -11,7 +11,7 @@ import {
   type Database,
   type Unsubscribe,
 } from 'firebase/database';
-import { DEFAULT_BACKGROUND, DEFAULT_SETTINGS, GameEngine, type PersistedEngineState } from '../game/engine';
+import { cleanAvatar, DEFAULT_BACKGROUND, DEFAULT_SETTINGS, GameEngine, type PersistedEngineState } from '../game/engine';
 import type {
   ActionResult,
   Card,
@@ -26,6 +26,7 @@ import { ensureAnonymousUser, getRealtimeDb } from './firebase';
 export const MAX_PLAYERS = 20;
 const INTENT_TIMEOUT_MS = 10_000;
 const PLAYER_NAME_KEY = 'wia-player-name';
+const PLAYER_AVATAR_KEY = 'wia-player-avatar';
 
 export interface GameStoreSnapshot {
   connected: boolean;
@@ -108,6 +109,24 @@ export function writeSavedPlayerName(name: string): void {
   }
 }
 
+export function readSavedAvatar(): string {
+  try {
+    return cleanAvatar(window.localStorage.getItem(PLAYER_AVATAR_KEY) ?? '') ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function writeSavedAvatar(avatar: string): void {
+  try {
+    const safe = cleanAvatar(avatar);
+    if (safe) window.localStorage.setItem(PLAYER_AVATAR_KEY, safe);
+    else window.localStorage.removeItem(PLAYER_AVATAR_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 export function hasSavedHostRoom(_rawRoomId: string): boolean {
   // Opening the same room code as the original host automatically resumes hostState
   // via Firebase Anonymous Auth UID verification.
@@ -132,6 +151,7 @@ export class WiaFirebaseStore {
   private joinedAt = 0;
   private sessionToken = 0;
   private wiaTimer: number | null = null;
+  private phaseTimer: number | null = null;
   private processedIntentIds = new Set<string>();
   private cleanupLifecycle: (() => void) | null = null;
 
@@ -159,10 +179,13 @@ export class WiaFirebaseStore {
     playerName: string,
     settings: GameSettings = DEFAULT_SETTINGS,
     background: RoomBackground = DEFAULT_BACKGROUND,
+    avatar = '',
   ): Promise<string> {
     await this.leave(false);
     const token = ++this.sessionToken;
     const safeName = sanitizeName(playerName);
+    const safeAvatar = cleanAvatar(avatar);
+    if (avatar !== undefined) writeSavedAvatar(safeAvatar ?? '');
     this.update({
       connecting: true,
       connected: false,
@@ -183,11 +206,13 @@ export class WiaFirebaseStore {
       this.hostId = userId;
       this.activeRoomCode = roomCode;
       this.joinedAt = joinedAt;
-      this.presenceMap = { [userId]: { name: safeName, joinedAt } };
+      this.presenceMap = {
+        [userId]: { name: safeName, ...(safeAvatar ? { avatar: safeAvatar } : {}), joinedAt },
+      };
       this.processedIntentIds.clear();
       writeSavedPlayerName(safeName);
 
-      const engine = new GameEngine(roomCode, userId, safeName, settings, background);
+      const engine = new GameEngine(roomCode, userId, safeName, settings, background, safeAvatar);
       this.engine = engine;
       const publicState = engine.publicState();
 
@@ -199,7 +224,11 @@ export class WiaFirebaseStore {
         [this.roomPath(roomCode, 'meta/updatedAt')]: joinedAt,
         [this.roomPath(roomCode, 'public')]: cleanJson(publicState),
         [this.roomPath(roomCode, 'hostState')]: cleanJson(engine.exportState()),
-        [this.roomPath(roomCode, `presence/${userId}`)]: { name: safeName, joinedAt },
+        [this.roomPath(roomCode, `presence/${userId}`)]: {
+          name: safeName,
+          ...(safeAvatar ? { avatar: safeAvatar } : {}),
+          joinedAt,
+        },
         [this.roomPath(roomCode, `hands/${userId}`)]: cleanJson(engine.getHand(userId)),
       };
       await update(ref(db), initialUpdates);
@@ -235,7 +264,7 @@ export class WiaFirebaseStore {
     return extractRoomId(rawRoomId);
   }
 
-  async joinRoom(rawRoomId: string, playerName: string): Promise<void> {
+  async joinRoom(rawRoomId: string, playerName: string, avatar = readSavedAvatar()): Promise<void> {
     const roomCode = extractRoomId(rawRoomId);
     if (!roomCode || roomCode.length < 4) {
       throw new Error('Enter a valid 6-character room code or invite link.');
@@ -244,7 +273,9 @@ export class WiaFirebaseStore {
     await this.leave(false);
     const token = ++this.sessionToken;
     const safeName = sanitizeName(playerName);
+    const safeAvatar = cleanAvatar(avatar);
     writeSavedPlayerName(safeName);
+    writeSavedAvatar(safeAvatar ?? '');
 
     this.update({
       connecting: true,
@@ -282,15 +313,20 @@ export class WiaFirebaseStore {
       }
 
       const joinedAt = existingPresence[userId]?.joinedAt ?? Date.now();
+      const myPresence: PlayerProfile = {
+        name: safeName,
+        ...(safeAvatar ? { avatar: safeAvatar } : {}),
+        joinedAt,
+      };
       this.db = db;
       this.userId = userId;
       this.hostId = hostId;
       this.activeRoomCode = roomCode;
       this.joinedAt = joinedAt;
-      this.presenceMap = { ...existingPresence, [userId]: { name: safeName, joinedAt } };
+      this.presenceMap = { ...existingPresence, [userId]: myPresence };
       this.processedIntentIds.clear();
 
-      await set(ref(db, this.roomPath(roomCode, `presence/${userId}`)), { name: safeName, joinedAt });
+      await set(ref(db, this.roomPath(roomCode, `presence/${userId}`)), myPresence);
       if (token !== this.sessionToken) return;
       this.registerDisconnectHandler(db, roomCode, userId);
 
@@ -302,7 +338,7 @@ export class WiaFirebaseStore {
         }
         const engine = GameEngine.restore(hostStateSnap.val() as PersistedEngineState);
         for (const [id, profile] of Object.entries(this.presenceMap)) {
-          if (profile?.name) engine.addPlayer(id, profile.name, true);
+          if (profile?.name) engine.addPlayer(id, profile.name, true, profile.avatar);
         }
         this.engine = engine;
         this.attachRoomListeners(db, roomCode, userId, safeName, token, true);
@@ -310,8 +346,12 @@ export class WiaFirebaseStore {
         this.installLifecycleHandlers(token, true);
 
         const expired = engine.resolveWiaTimeout();
-        await this.publish(expired.changedHands);
+        const varExpired = engine.resolveVarTimeout();
+        const nouExpired = engine.resolveNoUTimeout();
+        const changed = [...new Set([...expired.changedHands, ...varExpired.changedHands, ...nouExpired.changedHands])];
+        await this.publish(changed);
         this.scheduleWiaTimer(Boolean(engine.publicState().wia));
+        this.schedulePhaseTimer();
 
         this.update({
           connected: true,
@@ -392,8 +432,10 @@ export class WiaFirebaseStore {
       });
       if (connected) {
         this.registerDisconnectHandler(db, roomCode, userId);
+        const currentAvatar = cleanAvatar(this.presenceMap[userId]?.avatar ?? readSavedAvatar());
         void set(ref(db, this.roomPath(roomCode, `presence/${userId}`)), {
           name: safeName,
+          ...(currentAvatar ? { avatar: currentAvatar } : {}),
           joinedAt: this.joinedAt || Date.now(),
         }).catch(() => undefined);
         if (isHost && this.engine) this.flushHostWiaTimeout();
@@ -475,6 +517,10 @@ export class WiaFirebaseStore {
       window.clearTimeout(this.wiaTimer);
       this.wiaTimer = null;
     }
+    if (this.phaseTimer !== null) {
+      window.clearTimeout(this.phaseTimer);
+      this.phaseTimer = null;
+    }
   }
 
   private reconcilePresenceWithEngine(
@@ -487,9 +533,13 @@ export class WiaFirebaseStore {
 
     for (const [id, profile] of Object.entries(next)) {
       if (!profile?.name) continue;
-      if (!this.engine.hasPlayer(id) || !previous[id]) {
-        this.engine.addPlayer(id, profile.name, true);
+      const prev = previous[id];
+      if (!this.engine.hasPlayer(id) || !prev) {
+        this.engine.addPlayer(id, profile.name, true, profile.avatar);
         changedHands.push(id);
+        changed = true;
+      } else if (prev.avatar !== profile.avatar) {
+        this.engine.updateAvatar(id, profile.avatar ?? '');
         changed = true;
       }
     }
@@ -507,9 +557,10 @@ export class WiaFirebaseStore {
   private handleHostIntent(actorId: string, intent: PlayerIntent): ActionResult {
     if (!this.engine) return { ok: false, error: 'The room host is still syncing.' };
     const mutation = this.engine.applyIntent(actorId, intent);
-    if (mutation.result.ok || mutation.changedHands.length > 0 || mutation.wiaStarted) {
+    if (mutation.result.ok || mutation.changedHands.length > 0 || mutation.wiaStarted || mutation.timedPhase) {
       void this.publish(mutation.changedHands);
       this.scheduleWiaTimer(mutation.wiaStarted);
+      if (mutation.timedPhase) this.schedulePhaseTimer();
     }
     if (!mutation.result.ok) return mutation.result;
     return { ...mutation.result, hand: this.engine.getHand(actorId) };
@@ -609,6 +660,10 @@ export class WiaFirebaseStore {
       window.clearTimeout(this.wiaTimer);
       this.wiaTimer = null;
     }
+    if (this.phaseTimer !== null) {
+      window.clearTimeout(this.phaseTimer);
+      this.phaseTimer = null;
+    }
     if (!this.snapshot.isHost || !this.engine) return;
     const game = this.engine.publicState();
     if (!wiaStarted || !game.wia) return;
@@ -625,13 +680,44 @@ export class WiaFirebaseStore {
     }
   }
 
+  private schedulePhaseTimer(): void {
+    if (this.phaseTimer !== null) {
+      window.clearTimeout(this.phaseTimer);
+      this.phaseTimer = null;
+    }
+    if (!this.snapshot.isHost || !this.engine) return;
+    const game = this.engine.publicState();
+    const resolveAt = game.phase === 'var'
+      ? game.varChallenge?.resolveAt
+      : game.phase === 'nou'
+        ? game.noUEffect?.resolveAt
+        : null;
+    if (!resolveAt) return;
+    const wait = Math.max(0, resolveAt - Date.now()) + 40;
+    this.phaseTimer = window.setTimeout(() => this.flushHostPhaseTimeout(), wait);
+  }
+
+  private flushHostPhaseTimeout(): void {
+    if (!this.snapshot.isHost || !this.engine) return;
+    const game = this.engine.publicState();
+    if (game.phase === 'var') {
+      const mutation = this.engine.resolveVarTimeout();
+      if (mutation.result.ok) void this.publish(mutation.changedHands);
+    } else if (game.phase === 'nou') {
+      const mutation = this.engine.resolveNoUTimeout();
+      if (mutation.result.ok) void this.publish(mutation.changedHands);
+    }
+  }
+
   private installLifecycleHandlers(token: number, isHost: boolean): void {
     this.cleanupLifecycle?.();
     const onWake = () => {
       if (token !== this.sessionToken || !this.db || !this.activeRoomCode) return;
       if (isHost && this.engine) {
         this.flushHostWiaTimeout();
+        this.flushHostPhaseTimeout();
         this.scheduleWiaTimer(Boolean(this.engine.publicState().wia));
+        this.schedulePhaseTimer();
       }
     };
     const onVisibility = () => {

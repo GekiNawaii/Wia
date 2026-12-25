@@ -13,11 +13,15 @@ export interface Card {
 export type StackingRule = 'same-number-or-color' | 'none' | 'unrestricted';
 export type LastCardRule = 'number' | 'utility' | 'any';
 export type DrawMode = 'draw-1' | 'match-color' | 'until-playable';
+export type HandSwapRule = 'off' | 'only-7' | 'only-0' | 'both';
 
 export interface GameSettings {
   stacking: StackingRule;
   lastCard: LastCardRule;
   drawMode: DrawMode;
+  handSwap: HandSwapRule;
+  jumpIn: boolean;
+  varRule: boolean;
   wiaSeconds: 2 | 3 | 4 | 5;
   startingHand: number;
 }
@@ -30,6 +34,7 @@ export interface RoomBackground {
 export interface PublicPlayer {
   id: string;
   name: string;
+  avatar?: string;
   cardCount: number;
   connected: boolean;
   isHost: boolean;
@@ -46,6 +51,28 @@ export interface WiaOutcome {
   targetName: string;
   catcherName?: string;
   at: number;
+}
+
+export interface VarChallenge {
+  challengerId: string;
+  challengerName: string;
+  targetId: string;
+  targetName: string;
+  hasPlayable: boolean;
+  penalty: number;
+  startedAt: number;
+  resolveAt: number;
+}
+
+export interface NoUEffect {
+  actorId: string;
+  actorName: string;
+  targetId: string;
+  targetName: string;
+  card: Card;
+  penalty: number;
+  startedAt: number;
+  resolveAt: number;
 }
 
 export interface PublicGameState {
@@ -65,9 +92,11 @@ export interface PublicGameState {
   pendingDraw: number;
   drawPileCount: number;
   discardPileCount: number;
-  phase: 'turn' | 'wia';
+  phase: 'turn' | 'wia' | 'var' | 'nou';
   wia: WiaChallenge | null;
   wiaOutcome: WiaOutcome | null;
+  varChallenge: VarChallenge | null;
+  noUEffect: NoUEffect | null;
   winnerId: string | null;
   hasDrawnThisTurn: boolean;
   lastEvent: string;
@@ -76,17 +105,20 @@ export interface PublicGameState {
 
 export type PlayerIntent =
   | { type: 'START_GAME' }
-  | { type: 'PLAY_CARD'; cardId: string; chosenColor?: NormalColor }
+  | { type: 'PLAY_CARD'; cardId: string; chosenColor?: NormalColor; swapTargetId?: string }
   | { type: 'DRAW_CARDS' }
   | { type: 'END_TURN' }
   | { type: 'WIA_PRESS' }
   | { type: 'WIA_CATCH' }
+  | { type: 'VAR_CHALLENGE' }
   | { type: 'SET_RULES'; settings: GameSettings }
   | { type: 'SET_BACKGROUND'; background: RoomBackground }
+  | { type: 'SET_AVATAR'; avatar: string }
   | { type: 'RESET_ROUND' };
 
 export interface PlayerProfile {
   name: string;
+  avatar?: string;
   joinedAt: number;
 }
 
