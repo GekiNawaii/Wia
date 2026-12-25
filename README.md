@@ -1,4 +1,6 @@
 # Wia — Card Party
+`Created and optimized using Claude Sonnet 5.6 and Gemini Helium`
+
 
 > **One more card. One last “Wia”.**
 
