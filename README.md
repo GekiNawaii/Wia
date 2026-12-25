@@ -6,8 +6,6 @@
 
 **Wia** is a lightweight, browser-based multiplayer card game built for the group chat. Open a room, share a 6-character code or invite link, and play with up to **20 players** from any network — **no sign-up, no accounts, no ads, no downloads, and no TURN relay required**.
 
-> *Note: This repository was created with the help of AI.*
-
 ---
 
 ## What It Can Do
@@ -63,43 +61,3 @@ Starting hands deal **7 cards**; opening card is always a number card. Extra pac
 - **Pure CSS3** — original card faces, table effects, and animations (`prefers-reduced-motion` supported)
 - **GitHub Pages + GitHub Actions** — free static HTTPS deployment (`.github/workflows/deploy.yml`)
 
----
-
-## Security: How the Firebase API Key Is Protected
-
-Because Wia is a static website, Firebase Web `apiKey` values are compiled into the client bundle — that is normal for Firebase web apps. A Firebase `apiKey` only *identifies* your project; it does not grant database access. Access is locked down by:
-
-1. **HTTP Referrer restriction** in Google Cloud Console (`https://gekinawaii.github.io/*`).
-2. **Firebase Anonymous Auth + strict [`database.rules.json`](database.rules.json)** (requires `auth != null`, blocks root listing, isolates `hands/{uid}` and `responses/{uid}`, and limits `public`/`hostState` writes to `meta/hostId === auth.uid`).
-3. **GitHub Actions Secrets** (`VITE_FIREBASE_*`) — never committed to git.
-4. **Free Spark plan** (no billing/credit card attached).
-
----
-
-## Firebase Setup (Once)
-
-1. Create a free project at [Firebase Console](https://console.firebase.google.com/) (**Spark plan**).
-2. Enable **Build → Authentication → Sign-in method → Anonymous**.
-3. Create **Build → Realtime Database** (nearest region, **locked mode**).
-4. Paste [`database.rules.json`](database.rules.json) into **Realtime Database → Rules** and click **Publish**.
-5. Register a Web app in **Project settings → Your apps → `</>`** and add the 5 values as GitHub Actions Secrets:
-   - `VITE_FIREBASE_API_KEY`
-   - `VITE_FIREBASE_AUTH_DOMAIN`
-   - `VITE_FIREBASE_DATABASE_URL`
-   - `VITE_FIREBASE_PROJECT_ID`
-   - `VITE_FIREBASE_APP_ID`
-6. Restrict your Browser API key to `https://gekinawaii.github.io/*` in Google Cloud Console → Credentials.
-7. Run **Actions → Deploy to GitHub Pages**.
-
----
-
-## Run Locally
-
-Create a `.env.local` file (gitignored) with the 5 `VITE_FIREBASE_*` values, then:
-
-```bash
-npm install
-npm run dev
-```
-
-To test two players on one computer, use a **Private/Incognito window** or a second browser profile.
