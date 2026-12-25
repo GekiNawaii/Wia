@@ -348,7 +348,8 @@ export class WiaFirebaseStore {
         const expired = engine.resolveWiaTimeout();
         const varExpired = engine.resolveVarTimeout();
         const nouExpired = engine.resolveNoUTimeout();
-        const changed = [...new Set([...expired.changedHands, ...varExpired.changedHands, ...nouExpired.changedHands])];
+        const jumpExpired = engine.resolveJumpInTimeout();
+        const changed = [...new Set([...expired.changedHands, ...varExpired.changedHands, ...nouExpired.changedHands, ...jumpExpired.changedHands])];
         await this.publish(changed);
         this.scheduleWiaTimer(Boolean(engine.publicState().wia));
         this.schedulePhaseTimer();
@@ -691,7 +692,9 @@ export class WiaFirebaseStore {
       ? game.varChallenge?.resolveAt
       : game.phase === 'nou'
         ? game.noUEffect?.resolveAt
-        : null;
+        : game.phase === 'jumpin'
+          ? game.jumpIn?.deadline
+          : null;
     if (!resolveAt) return;
     const wait = Math.max(0, resolveAt - Date.now()) + 220;
     this.phaseTimer = window.setTimeout(() => this.flushHostPhaseTimeout(), wait);
@@ -705,6 +708,9 @@ export class WiaFirebaseStore {
       if (mutation.result.ok) void this.publish(mutation.changedHands);
     } else if (game.phase === 'nou') {
       const mutation = this.engine.resolveNoUTimeout();
+      if (mutation.result.ok) void this.publish(mutation.changedHands);
+    } else if (game.phase === 'jumpin') {
+      const mutation = this.engine.resolveJumpInTimeout();
       if (mutation.result.ok) void this.publish(mutation.changedHands);
     }
   }

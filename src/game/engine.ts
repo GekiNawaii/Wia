@@ -5,6 +5,7 @@ import type {
   CardFace,
   GameSettings,
   HandSwapRule,
+  JumpInChallenge,
   NoUEffect,
   NormalColor,
   PlayerIntent,
@@ -26,6 +27,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   handSwap: 'off',
   jumpIn: false,
   varRule: false,
+  restockDraw: true,
   wiaSeconds: 3,
   startingHand: 7,
 };
@@ -53,7 +55,7 @@ export interface EngineMutation {
   result: ActionResult;
   changedHands: string[];
   wiaStarted: boolean;
-  timedPhase?: 'var' | 'nou' | null;
+  timedPhase?: 'var' | 'nou' | 'jumpin' | null;
 }
 
 export interface PersistedEngineState {
@@ -78,6 +80,7 @@ export interface PersistedEngineState {
   wia: WiaState | null;
   varChallenge?: VarChallenge | null;
   noUEffect?: NoUEffect | null;
+  jumpIn?: JumpInChallenge | null;
   pendingAdvanceSteps: number;
   hasDrawnThisTurn: boolean;
   winnerId: string | null;
@@ -164,6 +167,7 @@ function cleanSettings(settings: Partial<GameSettings>): GameSettings {
     handSwap,
     jumpIn: Boolean(settings.jumpIn),
     varRule: Boolean(settings.varRule),
+    restockDraw: settings.restockDraw !== false,
     wiaSeconds,
     startingHand: Math.min(12, Math.max(3, Number(settings.startingHand ?? 7))),
   };
@@ -228,6 +232,7 @@ export class GameEngine {
   private wia: WiaState | null = null;
   private varChallenge: VarChallenge | null = null;
   private noUEffect: NoUEffect | null = null;
+  private jumpIn: JumpInChallenge | null = null;
   private pendingAdvanceSteps = 1;
   private hasDrawnThisTurn = false;
   private winnerId: string | null = null;
@@ -280,6 +285,7 @@ export class GameEngine {
       wia: this.wia ? { ...this.wia } : null,
       varChallenge: this.varChallenge ? { ...this.varChallenge } : null,
       noUEffect: this.noUEffect ? { ...this.noUEffect, card: { ...this.noUEffect.card } } : null,
+      jumpIn: this.jumpIn ? { ...this.jumpIn, card: { ...this.jumpIn.card }, eligiblePlayerIds: [...this.jumpIn.eligiblePlayerIds] } : null,
       pendingAdvanceSteps: this.pendingAdvanceSteps,
       hasDrawnThisTurn: this.hasDrawnThisTurn,
       winnerId: this.winnerId,
@@ -333,6 +339,9 @@ export class GameEngine {
     engine.previousActiveColor = isNormalColor(saved.previousActiveColor) ? saved.previousActiveColor : null;
     engine.varChallenge = saved.varChallenge ? { ...saved.varChallenge } : null;
     engine.noUEffect = saved.noUEffect ? { ...saved.noUEffect, card: { ...saved.noUEffect.card } } : null;
+    engine.jumpIn = saved.jumpIn
+      ? { ...saved.jumpIn, card: { ...saved.jumpIn.card }, eligiblePlayerIds: [...saved.jumpIn.eligiblePlayerIds] }
+      : null;
     engine.phase =
       saved.phase === 'wia' && saved.wia
         ? 'wia'
@@ -340,7 +349,9 @@ export class GameEngine {
           ? 'var'
           : saved.phase === 'nou' && engine.noUEffect
             ? 'nou'
-            : 'turn';
+            : saved.phase === 'jumpin' && engine.jumpIn
+              ? 'jumpin'
+              : 'turn';
     engine.wia = engine.phase === 'wia' && saved.wia ? { ...saved.wia } : null;
     engine.pendingAdvanceSteps = Math.max(1, Number(saved.pendingAdvanceSteps) || 1);
     engine.hasDrawnThisTurn = Boolean(saved.hasDrawnThisTurn);
@@ -444,6 +455,7 @@ export class GameEngine {
     this.wia = null;
     this.varChallenge = null;
     this.noUEffect = null;
+    this.jumpIn = null;
     this.wiaOutcome = null;
     this.winnerId = null;
     this.lastPlayedBy = null;
@@ -503,6 +515,8 @@ export class GameEngine {
         return this.resolveWia(actorId, 'catch');
       case 'VAR_CHALLENGE':
         return this.startVarChallenge(actorId);
+      case 'JUMP_IN':
+        return this.resolveJumpInPlay(actorId, intent.cardId);
       case 'RESET_ROUND': {
         if (actorId !== this.hostId) return fail('Only the room creator can reset the round.');
         this.status = 'lobby';
@@ -510,6 +524,7 @@ export class GameEngine {
         this.wia = null;
         this.varChallenge = null;
         this.noUEffect = null;
+        this.jumpIn = null;
         this.wiaOutcome = null;
         this.pendingDraw = 0;
         this.winnerId = null;
@@ -577,6 +592,91 @@ export class GameEngine {
     return { result: { ok: true }, changedHands: [effect.targetId], wiaStarted: false };
   }
 
+  resolveJumpInTimeout(): EngineMutation {
+    if (this.phase !== 'jumpin' || !this.jumpIn || Date.now() < this.jumpIn.deadline) {
+      return { result: { ok: false, error: 'Jump In window is still open.' }, changedHands: [], wiaStarted: false };
+    }
+    const steps = this.jumpIn.advanceSteps;
+    this.jumpIn = null;
+    this.phase = 'turn';
+    this.advanceTurn(steps);
+    return { result: { ok: true }, changedHands: [], wiaStarted: false };
+  }
+
+  private resolveJumpInPlay(actorId: string, cardId: string): EngineMutation {
+    const fail = (error: string): EngineMutation => ({ result: { ok: false, error }, changedHands: [], wiaStarted: false });
+    if (this.status !== 'playing') return fail('The game has not started.');
+    if (this.phase !== 'jumpin' || !this.jumpIn) return fail('The Jump In window has closed.');
+    if (Date.now() > this.jumpIn.deadline) {
+      const timeout = this.resolveJumpInTimeout();
+      return { ...timeout, result: { ok: false, error: 'Too late — the Jump In window closed.' } };
+    }
+    if (!this.jumpIn.eligiblePlayerIds.includes(actorId)) {
+      return fail('You do not have an identical card to Jump In.');
+    }
+
+    const hand = this.hands[actorId] ?? [];
+    const cardIndex = hand.findIndex(c => c.id === cardId);
+    if (cardIndex < 0) return fail('That card is not in your hand.');
+    const card = hand[cardIndex];
+    const top = this.discard.at(-1);
+    if (!top || !isNumber(card) || !isNumber(top) || card.color !== top.color || card.face !== top.face) {
+      return fail('Only an identical color and number card can Jump In.');
+    }
+
+    this.jumpIn = null;
+    this.phase = 'turn';
+    const jumpIndex = this.turnOrder.indexOf(actorId);
+    if (jumpIndex >= 0) this.turnIndex = jumpIndex;
+
+    this.previousActiveColor = this.activeColor;
+    hand.splice(cardIndex, 1);
+    this.discard.push(card);
+    this.previousPlayedBy = this.lastPlayedBy;
+    this.lastPlayedBy = actorId;
+    this.activeColor = card.color as NormalColor;
+
+    const changedHands = new Set<string>([actorId]);
+    const playerName = this.players.get(actorId)?.name ?? 'A player';
+
+    // Handle 0 rotate if Handswap includes 0
+    const rotateOn0 = (this.settings.handSwap === 'only-0' || this.settings.handSwap === 'both') && card.face === '0';
+    if (rotateOn0 && this.turnOrder.length > 1) {
+      const activeIds = this.turnOrder.filter(id => this.players.has(id));
+      if (activeIds.length > 1) {
+        const snapshotHands = activeIds.map(id => [...(this.hands[id] ?? [])]);
+        for (let i = 0; i < activeIds.length; i += 1) {
+          const destIndex = (i + this.direction + activeIds.length) % activeIds.length;
+          const destId = activeIds[destIndex];
+          this.hands[destId] = snapshotHands[i];
+          changedHands.add(destId);
+        }
+      }
+    }
+
+    this.touch(`${playerName} jumped in with ${describeCard(card)}${rotateOn0 ? ' and rotated all hands' : ''}!`);
+
+    const remainingCount = this.hands[actorId]?.length ?? 0;
+    if (remainingCount === 0) {
+      this.status = 'finished';
+      this.winnerId = actorId;
+      this.phase = 'turn';
+      this.wia = null;
+      this.touch(`${playerName} won the round!`);
+      return { result: { ok: true, hand: this.getHand(actorId) }, changedHands: [...changedHands], wiaStarted: false };
+    }
+    if (remainingCount === 1) {
+      this.phase = 'wia';
+      this.wia = { playerId: actorId, deadline: Date.now() + this.settings.wiaSeconds * 1000, advanceSteps: 1 };
+      this.pendingAdvanceSteps = 1;
+      this.touch(`${playerName} has one card left — call Wia!`);
+      return { result: { ok: true, hand: this.getHand(actorId) }, changedHands: [...changedHands], wiaStarted: true };
+    }
+
+    this.advanceTurn(1);
+    return { result: { ok: true, hand: this.getHand(actorId) }, changedHands: [...changedHands], wiaStarted: false };
+  }
+
   publicState(): PublicGameState {
     const players: PublicPlayer[] = [...this.players.values()].map(player => ({
       id: player.id,
@@ -610,6 +710,7 @@ export class GameEngine {
       wiaOutcome: this.wiaOutcome ? { ...this.wiaOutcome } : null,
       varChallenge: this.varChallenge ? { ...this.varChallenge } : null,
       noUEffect: this.noUEffect ? { ...this.noUEffect, card: { ...this.noUEffect.card } } : null,
+      jumpIn: this.jumpIn ? { ...this.jumpIn, card: { ...this.jumpIn.card }, eligiblePlayerIds: [...this.jumpIn.eligiblePlayerIds] } : null,
       winnerId: this.winnerId,
       hasDrawnThisTurn: this.hasDrawnThisTurn,
       lastEvent: this.lastEvent,
@@ -766,6 +867,36 @@ export class GameEngine {
       return { result: { ok: true, hand: this.getHand(actorId) }, changedHands: [...changedHands], wiaStarted: true };
     }
 
+    // If Jump In is enabled and this was a number card with no pending draw, check if any other
+    // connected player holds an identical color-and-number card and open a 1-second QTE window.
+    if (this.settings.jumpIn && this.pendingDraw === 0 && isNumber(card)) {
+      const eligiblePlayerIds = this.turnOrder.filter(id => {
+        if (id === actorId) return false;
+        if (!this.players.get(id)?.connected) return false;
+        const otherHand = this.hands[id] ?? [];
+        return otherHand.some(c => isNumber(c) && c.color === card.color && c.face === card.face);
+      });
+      if (eligiblePlayerIds.length > 0) {
+        const now = Date.now();
+        this.phase = 'jumpin';
+        this.jumpIn = {
+          playedBy: actorId,
+          card: { ...card },
+          eligiblePlayerIds,
+          startedAt: now,
+          deadline: now + 1_000,
+          advanceSteps,
+        };
+        this.touch(`${playerName} played ${describeCard(card)} — Jump In open!`);
+        return {
+          result: { ok: true, hand: this.getHand(actorId) },
+          changedHands: [...changedHands],
+          wiaStarted: false,
+          timedPhase: 'jumpin',
+        };
+      }
+    }
+
     this.advanceTurn(advanceSteps);
     return { result: { ok: true, hand: this.getHand(actorId) }, changedHands: [...changedHands], wiaStarted: false };
   }
@@ -829,9 +960,13 @@ export class GameEngine {
     if (this.pendingDraw > 0) {
       const count = this.pendingDraw;
       this.pendingDraw = 0;
-      this.drawIntoHand(actorId, count);
+      const drawnCount = this.drawIntoHand(actorId, count, this.settings.restockDraw !== false);
       this.hasDrawnThisTurn = true;
-      this.touch(`${name} drew ${count} card${count === 1 ? '' : 's'} and kept their turn.`);
+      this.touch(
+        drawnCount < count
+          ? `${name} drew ${drawnCount} card${drawnCount === 1 ? '' : 's'} (pile ran out — restocks next turn).`
+          : `${name} drew ${drawnCount} card${drawnCount === 1 ? '' : 's'} and kept their turn.`,
+      );
       return { result: { ok: true, hand: this.getHand(actorId) }, changedHands: [actorId], wiaStarted: false };
     }
 
@@ -840,17 +975,30 @@ export class GameEngine {
     }
 
     let drawn = 0;
+    const allowRestock = this.settings.restockDraw !== false;
     if (this.settings.drawMode === 'draw-1') {
-      this.drawIntoHand(actorId, 1);
-      drawn = 1;
-      this.touch(`${name} drew 1 card and kept their turn.`);
+      drawn = this.drawIntoHand(actorId, 1, allowRestock);
+      this.touch(
+        drawn > 0
+          ? `${name} drew 1 card and kept their turn.`
+          : `${name} could not draw — the pile is empty until next turn.`,
+      );
     } else {
       const hand = (this.hands[actorId] ??= []);
       const maxDraw = 60;
+      let ranOut = false;
       while (drawn < maxDraw) {
-        this.ensureDeck(1);
+        if (allowRestock) {
+          this.ensureDeck(1);
+        } else if (this.deck.length === 0) {
+          ranOut = true;
+          break;
+        }
         const card = this.deck.pop();
-        if (!card) break;
+        if (!card) {
+          ranOut = true;
+          break;
+        }
         hand.push(card);
         drawn += 1;
         const eligible = this.settings.drawMode === 'match-color'
@@ -861,7 +1009,11 @@ export class GameEngine {
       const reason = this.settings.drawMode === 'match-color'
         ? `until matching ${this.activeColor ?? 'a color'}`
         : 'until finding a playable card';
-      this.touch(`${name} drew ${drawn} card${drawn === 1 ? '' : 's'} ${reason} and kept their turn.`);
+      this.touch(
+        ranOut
+          ? `${name} drew ${drawn} card${drawn === 1 ? '' : 's'} — pile ran out (restocks next turn).`
+          : `${name} drew ${drawn} card${drawn === 1 ? '' : 's'} ${reason} and kept their turn.`,
+      );
     }
 
     this.hasDrawnThisTurn = true;
@@ -955,15 +1107,26 @@ export class GameEngine {
     }
     this.turnIndex = candidate;
     this.hasDrawnThisTurn = false;
+    // Restock empty pile at the start of the next player's turn (covers restockDraw = false).
+    if (this.deck.length === 0) {
+      this.ensureDeck(1);
+    }
   }
 
-  private drawIntoHand(playerId: string, amount: number): void {
+  private drawIntoHand(playerId: string, amount: number, allowRestock = this.settings.restockDraw !== false): number {
+    let drawn = 0;
     for (let i = 0; i < amount; i += 1) {
-      this.ensureDeck(1);
+      if (allowRestock) {
+        this.ensureDeck(1);
+      } else if (this.deck.length === 0) {
+        break;
+      }
       const card = this.deck.pop();
       if (!card) break;
       (this.hands[playerId] ??= []).push(card);
+      drawn += 1;
     }
+    return drawn;
   }
 
   private takeCard(): Card {

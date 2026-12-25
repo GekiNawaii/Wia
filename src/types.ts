@@ -22,6 +22,7 @@ export interface GameSettings {
   handSwap: HandSwapRule;
   jumpIn: boolean;
   varRule: boolean;
+  restockDraw: boolean;
   wiaSeconds: 2 | 3 | 4 | 5;
   startingHand: number;
 }
@@ -76,6 +77,15 @@ export interface NoUEffect {
   resolveAt: number;
 }
 
+export interface JumpInChallenge {
+  playedBy: string;
+  card: Card;
+  eligiblePlayerIds: string[];
+  startedAt: number;
+  deadline: number;
+  advanceSteps: number;
+}
+
 export interface PublicGameState {
   roomId: string;
   hostId: string;
@@ -93,11 +103,12 @@ export interface PublicGameState {
   pendingDraw: number;
   drawPileCount: number;
   discardPileCount: number;
-  phase: 'turn' | 'wia' | 'var' | 'nou';
+  phase: 'turn' | 'wia' | 'var' | 'nou' | 'jumpin';
   wia: WiaChallenge | null;
   wiaOutcome: WiaOutcome | null;
   varChallenge: VarChallenge | null;
   noUEffect: NoUEffect | null;
+  jumpIn: JumpInChallenge | null;
   winnerId: string | null;
   hasDrawnThisTurn: boolean;
   lastEvent: string;
@@ -112,6 +123,7 @@ export type PlayerIntent =
   | { type: 'WIA_PRESS' }
   | { type: 'WIA_CATCH' }
   | { type: 'VAR_CHALLENGE' }
+  | { type: 'JUMP_IN'; cardId: string }
   | { type: 'SET_RULES'; settings: GameSettings }
   | { type: 'SET_BACKGROUND'; background: RoomBackground }
   | { type: 'SET_AVATAR'; avatar: string }

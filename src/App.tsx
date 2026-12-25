@@ -134,8 +134,15 @@ function isNumberCard(card: Card): boolean {
 }
 
 function canPlay(card: Card, game: PublicGameState, hand: Card[], myTurn: boolean, myId: string): boolean {
-  if (game.phase !== 'turn' || game.status !== 'playing') return false;
-  // Jump In: out-of-turn identical color + number face card when enabled.
+  if (game.status !== 'playing') return false;
+  // Jump In 1-second QTE window: only eligible players can tap their matching color + number card.
+  if (game.phase === 'jumpin') {
+    if (!game.jumpIn || !game.jumpIn.eligiblePlayerIds.includes(myId)) return false;
+    const top = game.jumpIn.card ?? game.topCard;
+    return Boolean(top && isNumberCard(card) && isNumberCard(top) && card.color === top.color && card.face === top.face);
+  }
+  if (game.phase !== 'turn') return false;
+  // Fallback out-of-turn Jump In indicator if ever in turn phase.
   if (!myTurn) {
     if (!game.settings.jumpIn || game.pendingDraw > 0) return false;
     const top = game.topCard;
@@ -498,6 +505,15 @@ function RuleFields({
           />
           <span><strong>VAR</strong> — challenge a +2 / +4 play (+2 penalty if wrong)</span>
         </label>
+        <label className="toggle-rule-row">
+          <input
+            type="checkbox"
+            checked={settings.restockDraw !== false}
+            disabled={disabled}
+            onChange={event => change('restockDraw', event.target.checked)}
+          />
+          <span><strong>Continue drawing on restock</strong> — auto-restock mid-draw instead of stopping when pile empties</span>
+        </label>
       </div>
 
       <label className="field-label" htmlFor="wia-time">WIA REACTION WINDOW</label>
@@ -678,6 +694,7 @@ export default function App() {
   const [handSwap, setHandSwap] = useState<HandSwapRule>(DEFAULT_SETTINGS.handSwap);
   const [jumpIn, setJumpIn] = useState(DEFAULT_SETTINGS.jumpIn);
   const [varRule, setVarRule] = useState(DEFAULT_SETTINGS.varRule);
+  const [restockDraw, setRestockDraw] = useState(DEFAULT_SETTINGS.restockDraw);
   const [wiaSeconds, setWiaSeconds] = useState<GameSettings['wiaSeconds']>(DEFAULT_SETTINGS.wiaSeconds);
   const [backgroundType, setBackgroundType] = useState<RoomBackground['type']>('gradient');
   const [backgroundColor, setBackgroundColor] = useState('#172c45');
@@ -738,6 +755,7 @@ export default function App() {
         handSwap,
         jumpIn,
         varRule,
+        restockDraw,
         wiaSeconds,
         startingHand: 7,
       }, customBackground, avatar);
@@ -854,6 +872,7 @@ export default function App() {
                 <div className="compact-toggles">
                   <label className="compact-check"><input type="checkbox" checked={jumpIn} onChange={event => setJumpIn(event.target.checked)} /> Jump In</label>
                   <label className="compact-check"><input type="checkbox" checked={varRule} onChange={event => setVarRule(event.target.checked)} /> VAR</label>
+                  <label className="compact-check"><input type="checkbox" checked={restockDraw} onChange={event => setRestockDraw(event.target.checked)} /> Restock draw</label>
                 </div>
               </div>
               <div className="panel-divider"><span>ROOM BACKGROUND</span></div>
@@ -1285,6 +1304,8 @@ function RoomScreen({
     game.lastPlayedBy &&
     game.lastPlayedBy !== myId,
   );
+  const isJumpInPhase = game.phase === 'jumpin' && Boolean(game.jumpIn);
+  const canJumpInNow = Boolean(isJumpInPhase && game.jumpIn?.eligiblePlayerIds.includes(myId));
   const topTiltDeg = getSeatTiltDeg(game.lastPlayedBy, myId, opponents, useArcSeating);
   const prevTiltDeg = getSeatTiltDeg(game.previousPlayedBy, myId, opponents, useArcSeating);
   const drawMode = game.settings.drawMode ?? 'draw-1';
@@ -1323,6 +1344,11 @@ function RoomScreen({
 
   async function onCardClick(card: Card, playable: boolean) {
     if (!playable || finished) return;
+    if (canJumpInNow) {
+      setSelectedCardId(null);
+      await gameStore.act({ type: 'JUMP_IN', cardId: card.id });
+      return;
+    }
     if (selectedCardId === card.id) {
       await commitPlay(card);
     } else {
@@ -1495,7 +1521,7 @@ function RoomScreen({
               <p>
                 <b>Jump In:</b>{' '}
                 {game.settings.jumpIn
-                  ? 'On — drop an identical color & number card out of turn to hijack play.'
+                  ? 'On — when you hold an identical color & number card after someone plays, a 1-second JUMP IN! QTE opens. Tap your matching card to hijack the turn.'
                   : 'Off.'}
               </p>
               <p>
@@ -1503,6 +1529,12 @@ function RoomScreen({
                 {game.settings.varRule
                   ? 'On — challenge the last +2 / +4 play. If they had another playable card, they draw it; otherwise you draw it +2 and end your turn.'
                   : 'Off.'}
+              </p>
+              <p>
+                <b>Pile restock draw:</b>{' '}
+                {game.settings.restockDraw !== false
+                  ? 'On — if the pile runs out mid-draw, it auto-restocks and you keep drawing.'
+                  : 'Off — you stop drawing when the pile empties; it restocks on the next player’s turn.'}
               </p>
               <p>
                 <b>Wia timer:</b> {game.settings.wiaSeconds} seconds to call WIA! before others press CATCH!.
@@ -1603,6 +1635,21 @@ function RoomScreen({
             </div>
 
             {game.pendingDraw > 0 && <div className="stack-alert"><span className="stack-alert-value">+{game.pendingDraw}</span><span>cards waiting — stack or draw</span></div>}
+
+            {/* 1-second Jump In QTE banner (shown only when an eligible player holds a matching card) */}
+            {isJumpInPhase && game.jumpIn && (
+              canJumpInNow ? (
+                <div className="jumpin-qte-banner" key={game.jumpIn.startedAt} aria-live="assertive">
+                  <div className="jumpin-qte-copy">
+                    <strong>⚡ JUMP IN!</strong>
+                    <span>Tap your matching card now to hijack the turn!</span>
+                  </div>
+                  <div className="jumpin-qte-bar"><span /></div>
+                </div>
+              ) : (
+                <div className="jumpin-wait-pill">Jump In window…</div>
+              )
+            )}
 
             {/* 2-second big center NO U bounce animation */}
             {game.phase === 'nou' && game.noUEffect && (
