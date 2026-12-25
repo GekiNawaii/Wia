@@ -1,104 +1,115 @@
-# Wia — serverless peer-to-peer card game starter
-
-A React + TypeScript browser card game intended for further development in Antigravity. It uses WebRTC through [Trystero](https://trystero.dev/) and Trystero's experimental `scale()` overlay to target rooms of up to 20 players.
-
-## What this project does not use
-
-- No app server that you deploy or maintain.
-- No database, cloud database, or hosted game-state service.
-- No login, user accounts, ads, analytics, or tracking SDK.
-- No video/audio streams; the game sends small JSON actions and state updates only.
-
-The game runs in the players' browsers. The room creator's browser is the authoritative game host. Other browsers send move requests to that host. The host validates moves and publishes the public game state. Each player receives their own hand through a targeted peer-to-peer message; the full set of hands is not published as room state.
-
-**Important:** the room creator must keep their browser tab open. If the host closes the tab or loses their connection, the match cannot continue. A refresh of the host tab also loses its in-memory deck and private-hand map. This starter does not implement host migration or recovery.
-
-## How “no server hosting” works
-
-WebRTC peers still need a way to discover each other and exchange the initial connection handshake. Trystero does this through public signaling relays (Nostr by default) and uses public STUN services to establish direct browser-to-browser paths. After a peer connection is open, game actions and state travel directly between browsers; the signaling relay does not carry normal game moves.
-
-This means **you do not host the signaling service, game server, or database**. However, the app does depend on third-party public relays and STUN services. Some restrictive networks block direct WebRTC paths and require a TURN relay. This starter intentionally does not configure a TURN provider or any paid service, so a small percentage of network combinations may fail to connect.
-
-## Target room size and performance caveat
-
-The room is configured for **up to 20 players**. Trystero's `scale()` plugin limits the number of direct WebRTC neighbours per browser and forwards small messages over a multi-hop peer overlay. The plugin is currently marked experimental by its maintainer. It has been tested with browser instances and simulated peers, but that is not a guarantee for every phone, browser, Wi-Fi router, mobile carrier, or VPN.
-
-The UI avoids a large animation framework and uses CSS transforms/opacity for card animations, with a `prefers-reduced-motion` fallback. No web application can honestly guarantee smooth animation and reliable connectivity on every device/network. Test on actual target phones and desktop browsers before sharing a public link.
-
-## Run locally
-
-Requirements: Node.js 20.19+ or 22.12+, and npm.
-
+Wia — Card Party
+> **One more card. One last “Wia”.**
+Play now at https://gekinawaii.github.io/Wia-no/
+Wia is a lightweight, browser-based multiplayer card game built for the group chat. Open a room, share the invite link, and play with up to 20 players directly in your browser — with no login, no accounts, no ads, no database, and no dedicated game server.
+---
+What It Can Do
+Play instantly, anonymously: Enter a nickname (up to 18 characters) and jump straight in — no sign-up or downloads.
+2 to 20 players per room: Designed around rooms of up to 20 players using peer-to-peer WebRTC networking.
+Shareable invite links: Copy the full invite link from the lobby (encoded in the URL fragment `#...`) and drop it in any chat.
+Customizable house rules: The room host can tweak draw stacking, final-card restrictions, and the Wia reaction timer right from the home screen or lobby.
+Late joining: Friends can still join after a match has started — they receive a fresh starting hand and are appended to the turn order.
+Custom room backgrounds: Hosts can style the table with a preset gradient (Midnight, Violet haze, Ocean, Warm dusk), a solid color picker, or any direct `http://` / `https://` image URL.
+Mobile & desktop friendly: Responsive layout with lightweight CSS transform/opacity animations and automatic `prefers-reduced-motion` support.
+Round replay: When someone wins, the host can reset everyone back to the lobby with Play again.
+Disconnect handling: If the active player disconnects during their turn, the turn automatically moves on so the table doesn't stall.
+---
+How to Play
+Goal
+Be the first player to empty your hand — and don't forget to call Wia when you're down to your last card!
+The Deck
+Each standard 108-card pack uses original card artwork and includes:
+Card	Quantity per Pack	Effect
+0 (Red, Yellow, Green, Blue)	1 per color	Number card
+1–9 (Red, Yellow, Green, Blue)	2 per color	Number card
+Skip (`⊘`)	2 per color	Skips the next player (when not stacking)
+Reverse (`↻`)	2 per color	Reverses turn direction (acts like Skip with 2 players)
++2	2 per color	Adds `+2` to the pending draw penalty
+Wild (`✦`)	4	Play on any card and choose the next active color
+Wild +4 (`+4`)	4	Choose the next active color and add `+4` to the pending draw penalty
+Starting hands deal 7 cards by default (the engine supports 3–12).
+The opening card on the table is always a number card.
+For larger rooms, extra 108-card packs are added automatically, and the discard pile is reshuffled whenever the draw pile runs low.
+Turn Rules
+Match the active color or face of the top card, or play a Wild / +4 (choosing a color).
+Draw keeps your turn: Drawing a card (or accepting a stacked draw penalty) does not automatically skip your turn. You can still play a legal card or press End turn.
+A normal 1-card draw can only be used once per turn.
+If a draw penalty (`+2` / `+4`) is active, you must either stack a compatible draw card or draw the penalty before ending your turn.
+Customizable House Rules (Host Settings)
+Draw card stacking
+Same number or same color (default) — stack a draw card matching the top card's face or active color.
+No stacking — pending draw penalties must be drawn immediately.
+No restriction — any `+2` or `+4` can stack on any pending `+2` or `+4`.
+Final card must be
+Number card only (default) — you cannot win on a utility card.
+Utility card only — your winning card must be a non-number card (Skip, Reverse, `+2`, Wild, or `+4`).
+Any card — win with whatever legal card empties your hand.
+Wia reaction window
+Choose 2, 3 (default), 4, or 5 seconds.
+The Wia / Catch Quick-Time Event
+Whenever a play leaves someone with 1 card left, the game pauses for a reaction race:
+That player sees WIA!.
+Every other player sees CATCH!.
+The first valid request accepted by the host wins:
+If the one-card player calls Wia in time, they are safe and play continues.
+If another player hits Catch first — or the timer runs out — the one-card player draws 2 penalty cards.
+---
+Built With
+React 19 + TypeScript 5.7 — UI and strict type checking
+Vite 6 — fast dev server and static production builds (`base: './'`)
+Trystero (`^0.27.0`) — serverless WebRTC peer discovery and messaging, using the experimental `scale()` overlay (`MAX_DIRECT_PEERS = 6`, `MAX_PLAYERS = 20`)
+Lucide React — crisp icon set
+CSS3 — custom card faces, responsive layout, and transform/opacity animations (no heavy animation framework)
+GitHub Pages + GitHub Actions — free static HTTPS deployment (`.github/workflows/deploy.yml`)
+---
+How It Works Without a Server or Database
+Host-authoritative P2P: The room creator's browser runs the rules engine, keeps the deck, validates every move, and publishes only the public game state (player names, card counts, turn, top card, active color, rules, room theme, and Wia deadline).
+Private hands: Complete hands are never published in shared room state. Each player receives only their own hand via a targeted peer-to-peer message.
+Discovery & invite links: Browsers find each other using Trystero's default public signaling relays (Nostr) and public STUN servers to establish direct WebRTC connections. The full invite link is required because there is no database to map a short room code back to the host's peer identity.
+Privacy: Invite IDs live in the URL fragment (`#...`), so they are not sent as a page request to the static host. There are no accounts, cookies, ads, analytics, tracking SDKs, or audio/video streams.
+---
+Known Limitations
+Host must stay open: If the room creator closes or refreshes their tab, the match cannot continue (there is no host migration or recovery yet).
+Public relay & NAT traversal dependency: While you don't host a server, initial connections depend on third-party public signaling relays and STUN servers. Some strict corporate/mobile networks block direct WebRTC and require a TURN relay (not configured).
+Experimental 20-player overlay: Trystero's `scale()` plugin is marked experimental by its maintainer; real-world performance across 10–20 mixed phones/desktops and networks should be tested before relying on it for large events.
+Casual trust model: Because the host runs the rules engine in their browser, the host's memory necessarily holds all players' hands. Wia is built for casual play with friends, not tamper-proof competitive tournaments.
+---
+Run Locally
+Requires Node.js 20.19+ or 22.12+ and npm.
 ```bash
 npm install
 npm run dev
 ```
-
-Open the local Vite URL printed by the command, usually `http://localhost:5173`.
-
-To test with multiple people on one computer, use separate browser profiles or an incognito/private window. Trystero's default local identity is shared by tabs in the same browser profile.
-
-## Publish without running a server
-
-This is a static Vite app. Build it with:
-
+Open the local URL printed by Vite (usually `http://localhost:5173`).
+> **Tip for testing alone:** Use separate browser profiles or an incognito/private window — tabs in the same browser profile share Trystero's default local identity.
+Build for production:
 ```bash
 npm run build
 ```
-
-The website output is in `dist/`. Publish that folder on any static HTTPS host. A free static-site host is enough; you do not need a Node process running after deployment. WebRTC requires a secure context for normal internet use (localhost is allowed for local development).
-
-Before public release, change `APP_ID` in `src/lib/p2p.ts` to a stable identifier unique to your copy of the app, preferably a domain you control or a distinctive `publisher/app-name` namespace. All participants must load the same app build and `APP_ID`.
-
-## Join flow and room IDs
-
-1. The creator opens a room. Trystero adds a self-certifying host identity to the room ID.
-2. The creator copies the invite link and shares it in a group chat.
-3. Guests open that link and enter a nickname.
-4. A short display code is shown in the UI, but the full invite link is required to find the host. Without a database or rendezvous service, a short code alone cannot be mapped back to the creator's peer identity.
-
-The invite link uses the URL fragment (`#...`), so the full room ID is not sent to the static web host as a page request.
-
-## Implemented game rules
-
-- **Stacking:** same number or same active color; no stacking; or unrestricted +2 / +4 stacking. “No restriction” still means draw cards (+2 / +4), not arbitrary card types.
-- **Draw keeps the turn:** drawing a normal card or taking a draw penalty does not automatically skip the player's turn. The player can still play a legal card or end their turn. A normal one-card draw can only be used once per turn.
-- **Final-card restriction:** number only, utility only, or any card. Utility means every non-number card, including Skip, Reverse, +2, Wild, and +4.
-- **Wia quick-time event:** when a play leaves a player with one card, that player sees **WIA!** and everyone else sees **CATCH!**. The first valid request accepted by the host wins. If the player fails to call Wia in time or another player catches first, the one-card player draws two cards. The host's browser controls the deadline.
-- **Wild color selection**, Skip, Reverse, +2, and +4.
-- **Late joining:** a player can join an active game and receives a starting hand without changing the current turn.
-- **Room appearance:** host can set a gradient, solid color, or direct HTTP(S) image URL.
-
-## Project structure
-
+The static site is output to `dist/` and can be hosted on any static HTTPS host (such as GitHub Pages, already configured in `.github/workflows/deploy.yml`).
+Before sharing publicly, consider changing `APP_ID` in `src/lib/p2p.ts` to a namespace unique to your deployment (e.g., `your-username/wia-card-game-v1`). Everyone playing together must load the same build and `APP_ID`.
+---
+Project Structure
 ```text
 wia-card-game/
+├── .github/workflows/deploy.yml  # GitHub Pages auto-deploy workflow
 ├── src/
-│   ├── components/CardView.tsx  # Lightweight custom card art
-│   ├── game/engine.ts           # Rules and host-side game state
-│   ├── lib/p2p.ts               # Trystero WebRTC room, actions and state
-│   ├── App.tsx                  # Home, lobby, table and settings UI
-│   ├── main.tsx
-│   ├── styles.css               # Responsive UI and CSS-only animation
-│   └── types.ts
-├── AGENTS.md                    # Antigravity project instructions
-├── README.md
+│   ├── components/CardView.tsx   # Original card faces and card back
+│   ├── game/engine.ts            # Rules engine and host-side state
+│   ├── lib/p2p.ts                # Trystero WebRTC room, actions, and state sync
+│   ├── App.tsx                   # Home, lobby, table, and customization UI
+│   ├── main.tsx                  # React entry point
+│   ├── styles.css                # Responsive styling and CSS animations
+│   └── types.ts                  # Shared TypeScript types
+├── AGENTS.md                     # Architecture & development guardrails
+├── index.html
 ├── package.json
 └── vite.config.ts
 ```
-
-## Known limitations to resolve before a public launch
-
-1. Add automated engine tests for every stacking combination, Wia race ordering, two-player Reverse/Skip behavior, disconnected-player turns, and final-card rules.
-2. Add host migration / room recovery if the host tab closes. This is difficult without a trusted coordinator or an elected peer holding enough private game state.
-3. Add a configurable TURN fallback for networks that cannot establish direct WebRTC connections. A TURN provider may have usage costs; it is not needed on networks where direct ICE connectivity succeeds.
-4. Stress-test with 10–20 real phones and computers on mixed Wi-Fi and cellular networks. Measure join time, packet loss, battery, memory, and animation frame rate.
-5. Add stronger anti-cheat measures if the game ever becomes competitive. In a serverless browser-hosted game, the host controls the rules engine and can inspect private hands in their own browser memory.
-
-## References
-
-- [Trystero getting started](https://trystero.dev/docs/getting-started/)
-- [Trystero scaling large rooms](https://trystero.dev/docs/scaling/)
-- [Trystero shared and per-user state](https://trystero.dev/docs/state/)
-- [Trystero actions and RPC](https://trystero.dev/docs/actions/)
-- [Trystero TURN and NAT traversal](https://trystero.dev/docs/connections/)
+---
+References
+Trystero documentation
+Scaling large rooms in Trystero
+Shared and per-user state
+Actions and RPC
+TURN and NAT traversal
