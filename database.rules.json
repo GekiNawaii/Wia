@@ -1,0 +1,60 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "rooms": {
+      ".read": false,
+      ".write": false,
+      "$roomCode": {
+        ".validate": "$roomCode.matches(/^[A-Z0-9]{4,12}$/)",
+        "meta": {
+          ".read": "auth != null",
+          "hostId": {
+            ".write": "auth != null && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && !newData.exists()))",
+            ".validate": "!newData.exists() || newData.isString()"
+          },
+          "updatedAt": {
+            ".write": "auth != null && root.child('rooms/' + $roomCode + '/meta/hostId').val() === auth.uid",
+            ".validate": "!newData.exists() || newData.isNumber()"
+          }
+        },
+        "public": {
+          ".read": "auth != null",
+          ".write": "auth != null && root.child('rooms/' + $roomCode + '/meta/hostId').val() === auth.uid"
+        },
+        "hostState": {
+          ".read": "auth != null && root.child('rooms/' + $roomCode + '/meta/hostId').val() === auth.uid",
+          ".write": "auth != null && root.child('rooms/' + $roomCode + '/meta/hostId').val() === auth.uid"
+        },
+        "hands": {
+          "$uid": {
+            ".read": "auth != null && auth.uid === $uid",
+            ".write": "auth != null && root.child('rooms/' + $roomCode + '/meta/hostId').val() === auth.uid"
+          }
+        },
+        "presence": {
+          ".read": "auth != null",
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "!newData.exists() || (newData.hasChildren(['name', 'joinedAt']) && newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 18 && newData.child('joinedAt').isNumber())"
+          }
+        },
+        "intents": {
+          ".read": "auth != null && root.child('rooms/' + $roomCode + '/meta/hostId').val() === auth.uid",
+          "$intentId": {
+            ".write": "auth != null && ((!data.exists() && newData.child('actorId').val() === auth.uid) || (!newData.exists() && root.child('rooms/' + $roomCode + '/meta/hostId').val() === auth.uid))",
+            ".validate": "!newData.exists() || (newData.hasChildren(['actorId', 'intent', 'createdAt']) && newData.child('actorId').val() === auth.uid && newData.child('createdAt').isNumber())"
+          }
+        },
+        "responses": {
+          "$uid": {
+            ".read": "auth != null && auth.uid === $uid",
+            "$intentId": {
+              ".write": "auth != null && (root.child('rooms/' + $roomCode + '/meta/hostId').val() === auth.uid || (!newData.exists() && auth.uid === $uid))"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -8,6 +8,7 @@ import {
 import { CardBack, CardView } from './components/CardView';
 import { DEFAULT_BACKGROUND, DEFAULT_SETTINGS } from './game/engine';
 import {
+  extractRoomId,
   gameStore,
   getDisplayRoomCode,
   hasSavedHostRoom,
@@ -247,7 +248,7 @@ export default function App() {
     setBusy(true);
     try {
       await gameStore.joinRoom(joinValue, name);
-      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${joinValue.trim().replace(/^.*#/, '')}`);
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${extractRoomId(joinValue)}`);
       setPage('room');
     } catch (error) {
       setHomeError(error instanceof Error ? error.message : 'Could not join the room.');
@@ -293,13 +294,13 @@ export default function App() {
     );
   }
 
-  const inviteCode = joinValue ? joinValue.split('~')[0].toUpperCase() : '';
+  const inviteCode = extractRoomId(joinValue);
   return (
     <main className="home-shell">
       <div className="home-noise" />
       <header className="home-header">
         <a className="brand-lockup" href="#top" onClick={event => event.preventDefault()}><span className="brand-mark">W</span><span>wia<span className="brand-period">.</span></span></a>
-        <div className="home-header-badges"><span><ShieldCheck size={14} /> No login</span><span><Wifi size={14} /> Browser P2P</span><span><Users size={14} /> Up to 20</span></div>
+        <div className="home-header-badges"><span><ShieldCheck size={14} /> No login</span><span><Wifi size={14} /> Any network</span><span><Users size={14} /> Up to 20</span></div>
       </header>
       <div className="home-content" id="top">
         <section className="home-hero">
@@ -343,15 +344,15 @@ export default function App() {
                   Resume your hosted room
                 </button>
               )}
-              <label className="field-label" htmlFor="join-link">ROOM INVITE LINK</label>
-              <textarea id="join-link" className="join-textarea" rows={3} placeholder="Paste the full Wia invite link here…" value={joinValue} onChange={event => setJoinValue(event.target.value)} />
-              <p className="field-hint">Ask the room creator to copy the full invite link. The short display code alone cannot locate a peer-to-peer room.</p>
+              <label className="field-label" htmlFor="join-link">ROOM CODE OR INVITE LINK</label>
+              <textarea id="join-link" className="join-textarea" rows={2} placeholder="Paste the 6-character code or full Wia invite link…" value={joinValue} onChange={event => setJoinValue(event.target.value)} />
+              <p className="field-hint">Works with the 6-character code or invite link on any network. Testing two players on one PC? Use a Private/Incognito window or second browser.</p>
               <button className="button-primary create-room-button" onClick={join} disabled={busy}>{busy ? <LoaderCircle className="spin" size={17} /> : <Link2 size={17} />}{busy ? 'Joining…' : 'Join room'}<ArrowRight size={17} /></button>
               <button className="text-button join-toggle" onClick={() => { setShowJoin(false); setHomeError(''); }}> <ArrowLeft size={14} /> Back to create a room</button>
             </>
           )}
           {homeError && <div className="inline-error home-error"><AlertCircle size={15} />{homeError}</div>}
-          <div className="home-footnote"><ShieldCheck size={15} /><span>No accounts, ads, database, or game server. Room state lives in the players’ browsers.</span></div>
+          <div className="home-footnote"><ShieldCheck size={15} /><span>No accounts, ads, or downloads. Synced securely over HTTPS/WebSocket with anonymous auth.</span></div>
         </section>
       </div>
       <footer className="home-footer"><span>WIA CARD PARTY</span><span>Made for the group chat.</span></footer>
@@ -446,7 +447,7 @@ function RoomScreen({
         <a className="brand-lockup room-brand" href="#" onClick={event => event.preventDefault()}><span className="brand-mark">W</span><span>wia<span className="brand-period">.</span></span></a>
         <button className="room-code-pill" onClick={copyInvite} title="Copy room invite"><span className="room-code-label">ROOM</span><strong>{displayCode}</strong>{copied ? <Check size={14} /> : <Copy size={14} />}</button>
         <div className="room-header-right">
-          <span className={`connection-status ${snapshot.connected ? 'online' : 'offline'}`}>{snapshot.connected ? <Wifi size={14} /> : <WifiOff size={14} />}{snapshot.connected ? 'P2P connected' : 'Connecting'}</span>
+          <span className={`connection-status ${snapshot.connected ? 'online' : 'offline'}`}>{snapshot.connected ? <Wifi size={14} /> : <WifiOff size={14} />}{snapshot.connected ? 'Connected' : 'Reconnecting'}</span>
           <span className="header-player-count"><Users size={14} />{game.players.filter(player => player.connected).length}/{MAX_PLAYERS}</span>
           <button className="icon-button header-action" onClick={onOpenTheme} title="Change room background" disabled={!isHost}><Palette size={17} /></button>
           <button className="icon-button header-action" onClick={() => setRulesOpen(!rulesOpen)} title="Room rules"><Settings2 size={17} /></button>
@@ -455,7 +456,7 @@ function RoomScreen({
       </header>
 
       {snapshot.notice && <div className="room-toast"><AlertCircle size={15} />{snapshot.notice}</div>}
-      {snapshot.networkNote && !snapshot.networkNote.includes('Connected peer-to-peer') && <div className="network-note"><InfoIcon />{snapshot.networkNote}</div>}
+      {snapshot.networkNote && !snapshot.networkNote.includes('Connected over HTTPS relay') && <div className="network-note"><InfoIcon />{snapshot.networkNote}</div>}
 
       {game.status === 'lobby' ? (
         <section className="lobby-screen">
@@ -484,7 +485,7 @@ function RoomScreen({
             {isHost ? (
               <button className="button-primary start-button" disabled={game.players.filter(player => player.connected).length < 2} onClick={() => gameStore.act({ type: 'START_GAME' })}>Deal the cards <ArrowRight size={17} /></button>
             ) : <div className="waiting-card"><span className="waiting-pulse" /> Waiting for {host?.name ?? 'the host'} to deal…</div>}
-            <p className="lobby-footnote"><ShieldCheck size={14} /> This is a browser-to-browser room. The creator needs to stay connected.</p>
+            <p className="lobby-footnote"><ShieldCheck size={14} /> Switching tabs or refreshing keeps your seat and hand. Only the host sees the full deck.</p>
           </div>
           <aside className="lobby-right">
             <div className="side-card">
@@ -497,7 +498,7 @@ function RoomScreen({
               <button className="button-secondary full-width" onClick={onOpenTheme} disabled={!isHost}><Palette size={16} /> Customize background</button>
               {!isHost && <p className="field-hint">The room creator controls the shared background.</p>}
             </div>
-            <div className="side-card network-card"><div className="network-card-icon"><Wifi size={18} /></div><div><strong>Peer-to-peer session</strong><p>Cards and game actions travel between browsers. No game server or database.</p></div></div>
+            <div className="side-card network-card"><div className="network-card-icon"><Wifi size={18} /></div><div><strong>HTTPS / Firebase relay</strong><p>Works on Wi-Fi, 4G/5G, VPNs, and strict firewalls. Hands stay private per player.</p></div></div>
           </aside>
         </section>
       ) : (

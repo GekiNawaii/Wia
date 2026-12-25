@@ -1,50 +1,18 @@
 # Antigravity instructions for Wia
 
-You are continuing a browser-only, no-database, no-self-hosted-server peer-to-peer card game.
+Wia uses **Firebase Realtime Database + Anonymous Auth** (free Spark plan) at the user's request so rooms work across any network, VPN, mobile carrier, or browser setting without TURN relays, with strict per-user database rules protecting private hands.
 
-## Non-negotiable architecture
+## Architecture
 
-- Keep the client as React + TypeScript + Vite.
-- Use Trystero + WebRTC for peer discovery and game networking.
-- Keep `scale()` enabled with a 20-user room cap unless load tests show the need to adjust it.
-- Do not add Firebase, Supabase, Firestore, Redis, a custom Node server, Socket.IO server, or a hosted database.
-- Do not add login, ad, analytics, tracking, or paid API dependencies.
-- The host browser is authoritative. It validates actions and writes the public game state.
-- Never publish the complete hands map in shared room state. Send private hands only to their owner through a targeted peer message or a direct RPC response.
+- Keep the client as React + TypeScript + Vite static hosting (GitHub Pages).
+- Use Firebase (`firebase/app`, `firebase/auth`, `firebase/database`) over HTTPS/WSS in `src/lib/p2p.ts` with config in `src/lib/firebase.ts` supplied via `VITE_FIREBASE_*` build-time env vars (GitHub Actions Secrets or `.env.local`).
+- Never hardcode Firebase credentials directly into committed source files.
+- Do not add a custom Node/Socket.IO server, login/account UI, ads, analytics, tracking, or paid API dependencies.
 - Keep game state and rules in `src/game/engine.ts`, networking in `src/lib/p2p.ts`, and presentation in `src/App.tsx` / `src/components`.
-
-## Product requirements
-
-- Up to 20 players per room.
-- Anonymous nicknames; no account flow.
-- Late joining during a game; a new player receives a hand and is appended to turn order.
-- Custom room background: default gradient, solid color, or direct HTTP(S) image URL.
-- Responsive mobile and desktop UI.
-- Lightweight card animations; prefer CSS transforms and opacity rather than a heavy animation framework.
-- Respect `prefers-reduced-motion`.
-- Keep all card faces original to this project; do not use copyrighted card artwork.
-
-## Rules to preserve
-
-- Stacking choices: same number or same active color; none; unrestricted draw-card stacking. Unrestricted only allows +2 / +4 on pending +2 / +4.
-- Drawing does not automatically skip the active player's turn. They can play a legal card or end their turn after drawing; they cannot draw a normal card more than once in the same turn.
-- Final-card restriction: number only, utility only, or any card.
-- When one card remains, the owner must press WIA before the configured deadline. Others can press CATCH. The host processes requests serially; the first valid request wins. Missed/caught Wia gives the one-card player +2 cards.
-- Wild and +4 require a chosen color.
-
-## Networking and privacy
-
-- Public room state may contain player names, card counts, turn, top card, active color, rules, room theme, and Wia deadline.
-- It must not contain private card hands.
-- The host browser necessarily has access to all hands in memory; document this honestly. This is a casual game, not a tamper-proof competitive platform.
-- The room creator must remain online. There is no host migration or recovery in the current starter.
-- A full invite link is needed because no database maps a short room code to a host peer identity.
-- Document the reliance on public signaling relays/STUN and the possibility that some networks need TURN.
-
-## Quality bar
-
-- Keep touch targets comfortably usable on phones.
-- Avoid unnecessary timers, renders, polling, large images, audio/video streams, and bulky dependencies.
-- Validate all intents in the host-side engine, not only in the UI.
-- Test 2–20 players, late joins, reconnects, host disconnects, mobile Safari/Chrome, and real network combinations.
-- Never claim that 20-player performance is guaranteed without device/network test results.
+- Authenticate every tab silently via `signInAnonymously()` so `database.rules.json` can enforce unforgeable `auth.uid` ownership:
+  - Only the room creator (`meta/hostId === auth.uid`) can read/write `hostState/`, write `public/`, write `hands/*`, read `intents/`, or write `responses/$uid/*`.
+  - Each player can read only their own `hands/$uid` and `responses/$uid/*`.
+  - Players can only write their own `presence/$uid` and submit `intents` where `actorId === auth.uid`.
+- Always write `meta/hostId` FIRST when creating a room so `root.child(.../meta/hostId)` rules authorize subsequent writes.
+- Always strip `undefined` values before writing to Firebase Realtime Database.
+- Document honestly that Firebase web API keys are public project identifiers (not secret server keys) and must be locked down via HTTP referrer restrictions in Google Cloud Console, strict `database.rules.json`, the free Spark plan (no credit card), and optionally App Check.

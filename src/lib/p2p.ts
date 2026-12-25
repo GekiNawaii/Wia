@@ -1,4 +1,16 @@
-import { joinRoom, roles, scale } from 'trystero';
+import {
+  get,
+  onChildAdded,
+  onDisconnect,
+  onValue,
+  push,
+  ref,
+  remove,
+  set,
+  update,
+  type Database,
+  type Unsubscribe,
+} from 'firebase/database';
 import { DEFAULT_BACKGROUND, DEFAULT_SETTINGS, GameEngine, type PersistedEngineState } from '../game/engine';
 import type {
   ActionResult,
@@ -8,104 +20,12 @@ import type {
   PlayerProfile,
   PublicGameState,
   RoomBackground,
-  SnapshotResponse,
 } from '../types';
+import { ensureAnonymousUser, getRealtimeDb } from './firebase';
 
-// Replace this with a stable identifier tied to your app/domain before publishing.
-// It is a namespace for public signaling, not a server address or API key.
-const APP_ID = 'wia-card-party/antigravity-starter-v1';
 export const MAX_PLAYERS = 20;
-const MAX_DIRECT_PEERS = 6;
-const HOST_WAIT_TIMEOUT_MS = 20_000;
-const SNAPSHOT_TIMEOUT_MS = 12_000;
-const HOST_STORAGE_PREFIX = 'wia-host-room:';
-const HOST_STORAGE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-
-interface StoredHostRecord {
-  roomId: string;
-  hostId: string;
-  savedAt: number;
-  engine: PersistedEngineState;
-}
-
-function pruneOldHostSnapshots(): void {
-  try {
-    const now = Date.now();
-    for (let i = window.localStorage.length - 1; i >= 0; i -= 1) {
-      const key = window.localStorage.key(i);
-      if (!key?.startsWith(HOST_STORAGE_PREFIX)) continue;
-      const raw = window.localStorage.getItem(key);
-      if (!raw) continue;
-      const parsed = JSON.parse(raw) as Partial<StoredHostRecord>;
-      if (!parsed.savedAt || now - parsed.savedAt > HOST_STORAGE_MAX_AGE_MS) {
-        window.localStorage.removeItem(key);
-      }
-    }
-  } catch {
-    // Storage may be unavailable in private browsing or restricted contexts.
-  }
-}
-
-function saveHostSnapshot(fullRoomId: string, hostId: string, engine: GameEngine): void {
-  try {
-    const record: StoredHostRecord = {
-      roomId: fullRoomId,
-      hostId,
-      savedAt: Date.now(),
-      engine: engine.exportState(),
-    };
-    window.localStorage.setItem(`${HOST_STORAGE_PREFIX}${fullRoomId}`, JSON.stringify(record));
-  } catch {
-    // Ignore storage errors; gameplay continues in memory.
-  }
-}
-
-function loadHostSnapshot(fullRoomId: string): StoredHostRecord | null {
-  try {
-    pruneOldHostSnapshots();
-    const raw = window.localStorage.getItem(`${HOST_STORAGE_PREFIX}${fullRoomId}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as StoredHostRecord;
-    if (!parsed || parsed.roomId !== fullRoomId || !parsed.hostId || !parsed.engine) return null;
-    if (Date.now() - parsed.savedAt > HOST_STORAGE_MAX_AGE_MS) {
-      window.localStorage.removeItem(`${HOST_STORAGE_PREFIX}${fullRoomId}`);
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-function clearHostSnapshot(fullRoomId: string): void {
-  if (!fullRoomId) return;
-  try {
-    window.localStorage.removeItem(`${HOST_STORAGE_PREFIX}${fullRoomId}`);
-  } catch {
-    // Ignore storage errors.
-  }
-}
-
-export function hasSavedHostRoom(rawRoomId: string): boolean {
-  const fullRoomId = extractRoomId(rawRoomId);
-  return Boolean(fullRoomId && loadHostSnapshot(fullRoomId));
-}
-
-export function readSavedPlayerName(): string {
-  try {
-    return window.localStorage.getItem('wia-player-name') ?? '';
-  } catch {
-    return '';
-  }
-}
-
-export function writeSavedPlayerName(name: string): void {
-  try {
-    window.localStorage.setItem('wia-player-name', name.trim().slice(0, 18));
-  } catch {
-    // Ignore storage errors.
-  }
-}
+const INTENT_TIMEOUT_MS = 10_000;
+const PLAYER_NAME_KEY = 'wia-player-name';
 
 export interface GameStoreSnapshot {
   connected: boolean;
@@ -136,10 +56,16 @@ const initialSnapshot: GameStoreSnapshot = {
 };
 
 type Listener = () => void;
-type TrysteroRoom = any;
-type TrysteroAction = any;
-type TrysteroState = any;
-type TrysteroUserState = any;
+
+interface IntentRecord {
+  actorId: string;
+  intent: PlayerIntent;
+  createdAt: number;
+}
+
+function cleanJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
 
 function randomRoomCode(): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -150,81 +76,63 @@ function randomRoomCode(): string {
 export function extractRoomId(raw: string): string {
   const value = raw.trim();
   if (!value) return '';
+  let candidate = value;
   try {
     if (/^https?:\/\//i.test(value)) {
       const url = new URL(value);
       const fragment = url.hash.replace(/^#/, '');
       const query = url.searchParams.get('room');
-      return decodeURIComponent(fragment || query || '');
+      candidate = decodeURIComponent(fragment || query || '');
+    } else {
+      candidate = decodeURIComponent(value.replace(/^#/, '').trim());
     }
   } catch {
-    // It may be a copied raw room id instead of a URL.
+    candidate = value.replace(/^#/, '').trim();
   }
-  return decodeURIComponent(value.replace(/^#/, '').trim());
+  return (candidate.split('~')[0] ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
 }
 
-function roomSlug(roomId: string): string {
-  return roomId.split('~')[0]?.toUpperCase() || '------';
+export function readSavedPlayerName(): string {
+  try {
+    return window.localStorage.getItem(PLAYER_NAME_KEY) ?? '';
+  } catch {
+    return '';
+  }
 }
 
-function hostIdFromRoomId(roomId: string): string {
-  const separator = roomId.lastIndexOf('~');
-  return separator >= 0 ? roomId.slice(separator + 1) : '';
+export function writeSavedPlayerName(name: string): void {
+  try {
+    window.localStorage.setItem(PLAYER_NAME_KEY, name.trim().slice(0, 18));
+  } catch {
+    // Ignore storage errors.
+  }
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise(resolve => window.setTimeout(resolve, ms));
+export function hasSavedHostRoom(_rawRoomId: string): boolean {
+  // Opening the same room code as the original host automatically resumes hostState
+  // via Firebase Anonymous Auth UID verification.
+  return false;
 }
 
-function waitForHost(room: TrysteroRoom, hostId: string, timeoutMs: number): Promise<void> {
-  const existing = room.getUsers?.() ?? {};
-  if (existing[hostId]) return Promise.resolve();
-
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let unsubscribe = () => {};
-    const timer = window.setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      unsubscribe();
-      reject(new Error('Could not reach the room creator yet. Make sure their tab is still open and try again.'));
-    }, timeoutMs);
-
-    const stop = room.onUserJoin(({ userId }: { userId: string }) => {
-      if (settled || userId !== hostId) return;
-      settled = true;
-      window.clearTimeout(timer);
-      unsubscribe();
-      resolve();
-    });
-    if (typeof stop === 'function') {
-      unsubscribe = stop;
-      if (settled) unsubscribe();
-    }
-
-    if (!settled && room.getUsers?.()?.[hostId]) {
-      settled = true;
-      window.clearTimeout(timer);
-      unsubscribe();
-      resolve();
-    }
-  });
+function sanitizeName(raw: string): string {
+  return raw.trim().slice(0, 18) || 'Player';
 }
 
-export class WiaP2PStore {
+export class WiaFirebaseStore {
   private listeners = new Set<Listener>();
   private snapshot: GameStoreSnapshot = initialSnapshot;
-  private room: TrysteroRoom | null = null;
-  private gameState: TrysteroState | null = null;
-  private profileState: TrysteroUserState | null = null;
-  private intentAction: TrysteroAction | null = null;
-  private snapshotAction: TrysteroAction | null = null;
-  private privateHandAction: TrysteroAction | null = null;
+  private db: Database | null = null;
   private engine: GameEngine | null = null;
+  private unsubscribers: Unsubscribe[] = [];
+  private hostUnsubscribers: Unsubscribe[] = [];
+  private presenceMap: Record<string, PlayerProfile> = {};
+  private activeRoomCode = '';
+  private userId = '';
+  private hostId = '';
+  private joinedAt = 0;
+  private sessionToken = 0;
   private wiaTimer: number | null = null;
-  private leaveRequested = false;
-  private activeRoomId = '';
-  private resyncInFlight = false;
+  private processedIntentIds = new Set<string>();
   private cleanupLifecycle: (() => void) | null = null;
 
   subscribe = (listener: Listener) => {
@@ -243,21 +151,8 @@ export class WiaP2PStore {
     this.update({ notice });
   }
 
-  private roomConfig(host: boolean): Record<string, unknown> {
-    const config: Record<string, unknown> = {
-      appId: APP_ID,
-      maxUsers: MAX_PLAYERS,
-      use: [scale({ maxDirectPeers: MAX_DIRECT_PEERS }), host ? roles({ selfAsAdmin: true }) : roles()],
-    };
-    const env = (import.meta as { env?: Record<string, string | undefined> }).env;
-    const turnUrl = env?.VITE_TURN_URL;
-    if (turnUrl) {
-      const iceServer: Record<string, unknown> = { urls: turnUrl.split(',').map(part => part.trim()).filter(Boolean) };
-      if (env?.VITE_TURN_USERNAME) iceServer.username = String(env.VITE_TURN_USERNAME);
-      if (env?.VITE_TURN_CREDENTIAL) iceServer.credential = String(env.VITE_TURN_CREDENTIAL);
-      config.turnConfig = [iceServer];
-    }
-    return config;
+  private roomPath(roomCode: string, suffix = ''): string {
+    return suffix ? `rooms/${roomCode}/${suffix}` : `rooms/${roomCode}`;
   }
 
   async createRoom(
@@ -266,38 +161,69 @@ export class WiaP2PStore {
     background: RoomBackground = DEFAULT_BACKGROUND,
   ): Promise<string> {
     await this.leave(false);
-    this.update({ connecting: true, notice: 'Opening your room…', playerName: playerName.trim() || 'Player' });
-    const baseCode = randomRoomCode();
-    const room = joinRoom(this.roomConfig(true) as any, baseCode) as TrysteroRoom;
-    this.room = room;
-    this.leaveRequested = false;
+    const token = ++this.sessionToken;
+    const safeName = sanitizeName(playerName);
+    this.update({
+      connecting: true,
+      connected: false,
+      playerName: safeName,
+      notice: 'Opening your room…',
+      networkNote: 'Signing in anonymously…',
+    });
 
     try {
-      await room.ready;
-      const self = await room.getSelf();
-      const fullRoomId = String(self.roomId);
-      const userId = String(self.userId);
-      const displayCode = roomSlug(fullRoomId);
-      this.activeRoomId = fullRoomId;
-      this.engine = new GameEngine(displayCode, userId, playerName, settings, background);
-      this.installSharedChannels(room, fullRoomId, userId, true);
-      this.installLifecycleHandlers(room, fullRoomId, userId, true);
-      writeSavedPlayerName(playerName);
-      this.profileState.set({ name: playerName.trim().slice(0, 18) || 'Player', joinedAt: Date.now() });
+      const userId = await ensureAnonymousUser();
+      const db = getRealtimeDb();
+      const roomCode = await this.allocateRoomCode(db);
+      if (token !== this.sessionToken) return roomCode;
+
+      const joinedAt = Date.now();
+      this.db = db;
+      this.userId = userId;
+      this.hostId = userId;
+      this.activeRoomCode = roomCode;
+      this.joinedAt = joinedAt;
+      this.presenceMap = { [userId]: { name: safeName, joinedAt } };
+      this.processedIntentIds.clear();
+      writeSavedPlayerName(safeName);
+
+      const engine = new GameEngine(roomCode, userId, safeName, settings, background);
+      this.engine = engine;
+      const publicState = engine.publicState();
+
+      // Claim meta/hostId first so strict RTDB rules authorize the rest of the room writes.
+      await set(ref(db, this.roomPath(roomCode, 'meta/hostId')), userId);
+      if (token !== this.sessionToken) return roomCode;
+
+      const initialUpdates: Record<string, unknown> = {
+        [this.roomPath(roomCode, 'meta/updatedAt')]: joinedAt,
+        [this.roomPath(roomCode, 'public')]: cleanJson(publicState),
+        [this.roomPath(roomCode, 'hostState')]: cleanJson(engine.exportState()),
+        [this.roomPath(roomCode, `presence/${userId}`)]: { name: safeName, joinedAt },
+        [this.roomPath(roomCode, `hands/${userId}`)]: cleanJson(engine.getHand(userId)),
+      };
+      await update(ref(db), initialUpdates);
+      if (token !== this.sessionToken) return roomCode;
+
+      this.registerDisconnectHandler(db, roomCode, userId);
+      this.attachRoomListeners(db, roomCode, userId, safeName, token, true);
+      this.attachHostListeners(db, roomCode, token);
+      this.installLifecycleHandlers(token, true);
+
       this.update({
         connected: true,
         connecting: false,
         isHost: true,
         userId,
         hostId: userId,
-        roomId: fullRoomId,
-        playerName: playerName.trim() || 'Player',
-        hand: this.engine.getHand(userId),
+        roomId: roomCode,
+        playerName: safeName,
+        game: publicState,
+        hand: engine.getHand(userId),
         notice: '',
-        networkNote: 'Peer-to-peer room ready. Keep this tab open (background tabs are OK on desktop; refreshing can resume the room).',
+        networkNote: 'Connected over HTTPS relay.',
       });
-      this.publish();
-      return fullRoomId;
+      return roomCode;
     } catch (error) {
       await this.leave(false);
       throw error;
@@ -305,128 +231,125 @@ export class WiaP2PStore {
   }
 
   async resumeHostRoom(rawRoomId: string): Promise<string> {
-    const fullRoomId = extractRoomId(rawRoomId);
-    const saved = loadHostSnapshot(fullRoomId);
-    if (!saved) {
-      throw new Error('No saved host session was found for this room in this browser.');
-    }
-
-    const baseCode = roomSlug(fullRoomId);
-    await this.leave(false);
-    this.update({ connecting: true, notice: 'Restoring your hosted room…' });
-    const room = joinRoom(this.roomConfig(true) as any, baseCode) as TrysteroRoom;
-    this.room = room;
-    this.leaveRequested = false;
-
-    try {
-      await room.ready;
-      const self = await room.getSelf();
-      const userId = String(self.userId);
-      const actualRoomId = String(self.roomId);
-      if (userId !== saved.hostId || actualRoomId !== saved.roomId) {
-        throw new Error('This browser profile does not match the original room creator.');
-      }
-
-      const engine = GameEngine.restore(saved.engine);
-      this.activeRoomId = actualRoomId;
-      this.engine = engine;
-      const hostName = engine.publicState().players.find(player => player.id === userId)?.name ?? 'Host';
-      this.installSharedChannels(room, actualRoomId, userId, true);
-      this.installLifecycleHandlers(room, actualRoomId, userId, true);
-      this.profileState.set({ name: hostName, joinedAt: Date.now() });
-      this.update({
-        connected: true,
-        connecting: false,
-        isHost: true,
-        userId,
-        hostId: userId,
-        roomId: actualRoomId,
-        playerName: hostName,
-        hand: engine.getHand(userId),
-        notice: 'Room restored! Players will sync back in automatically.',
-        networkNote: 'Peer-to-peer room restored. Keep this tab open while hosting.',
-      });
-
-      const expired = engine.resolveWiaTimeout();
-      if (expired.result.ok) {
-        this.afterMutation(expired.changedHands, false);
-      } else {
-        this.publish();
-        this.scheduleWiaTimer(Boolean(engine.publicState().wia));
-      }
-      return actualRoomId;
-    } catch (error) {
-      await this.leave(false);
-      throw error;
-    }
+    await this.joinRoom(rawRoomId, readSavedPlayerName() || 'Host');
+    return extractRoomId(rawRoomId);
   }
 
   async joinRoom(rawRoomId: string, playerName: string): Promise<void> {
-    const fullRoomId = extractRoomId(rawRoomId);
-    const hostId = hostIdFromRoomId(fullRoomId);
-    if (!fullRoomId || !hostId) {
-      throw new Error('Paste the full Wia invite link. A short display code alone cannot locate a host without a room registry.');
+    const roomCode = extractRoomId(rawRoomId);
+    if (!roomCode || roomCode.length < 4) {
+      throw new Error('Enter a valid 6-character room code or invite link.');
     }
 
     await this.leave(false);
-    this.update({ connecting: true, notice: 'Finding the room…', playerName: playerName.trim() || 'Player' });
-    const room = joinRoom(this.roomConfig(false) as any, fullRoomId) as TrysteroRoom;
-    this.room = room;
-    this.leaveRequested = false;
+    const token = ++this.sessionToken;
+    const safeName = sanitizeName(playerName);
+    writeSavedPlayerName(safeName);
+
+    this.update({
+      connecting: true,
+      connected: false,
+      playerName: safeName,
+      notice: 'Joining the room…',
+      networkNote: 'Signing in anonymously…',
+    });
 
     try {
-      await room.ready;
-      const self = await room.getSelf();
-      const userId = String(self.userId);
-      if (userId === hostId) {
-        throw new Error(
-          'This browser profile is already hosting this room. Open the invite link in a Private/Incognito window, another browser, or another device to join as a second player.',
-        );
+      const userId = await ensureAnonymousUser();
+      const db = getRealtimeDb();
+      if (token !== this.sessionToken) return;
+
+      const metaSnap = await get(ref(db, this.roomPath(roomCode, 'meta/hostId')));
+      if (token !== this.sessionToken) return;
+      if (!metaSnap.exists()) {
+        throw new Error(`Room ${roomCode} was not found. Check the code or ask the host to create a new room.`);
       }
-      this.activeRoomId = fullRoomId;
-      this.installSharedChannels(room, fullRoomId, userId, false);
-      this.installLifecycleHandlers(room, fullRoomId, userId, false);
-      writeSavedPlayerName(playerName);
-      this.profileState.set({ name: playerName.trim().slice(0, 18) || 'Player', joinedAt: Date.now() });
-      this.update({
-        connecting: true,
-        isHost: false,
-        userId,
-        hostId,
-        roomId: fullRoomId,
-        playerName: playerName.trim() || 'Player',
-        networkNote: 'Waiting to connect to the room creator…',
-      });
+      const hostId = String(metaSnap.val() ?? '');
+      const isHost = hostId === userId;
 
-      await waitForHost(room, hostId, HOST_WAIT_TIMEOUT_MS);
-      if (this.room !== room) return;
-      this.update({ networkNote: 'Connected to host, syncing table…' });
+      const publicSnap = await get(ref(db, this.roomPath(roomCode, 'public')));
+      if (token !== this.sessionToken) return;
+      if (!publicSnap.exists()) {
+        throw new Error(`Room ${roomCode} is not ready yet. Ask the host to reopen the room.`);
+      }
+      const existingPublic = publicSnap.val() as PublicGameState;
 
-      let result: SnapshotResponse | null = null;
-      let lastError: unknown = null;
-      for (let attempt = 0; attempt < 5; attempt += 1) {
-        try {
-          result = await this.snapshotAction.request(
-            { name: playerName.trim() || 'Player' },
-            { target: hostId, timeoutMs: SNAPSHOT_TIMEOUT_MS },
-          ) as SnapshotResponse;
-          if (result?.game) break;
-        } catch (error) {
-          lastError = error;
-          if (attempt < 4) await delay(800 + attempt * 400);
+      const presenceSnap = await get(ref(db, this.roomPath(roomCode, 'presence')));
+      if (token !== this.sessionToken) return;
+      const existingPresence = (presenceSnap.val() as Record<string, PlayerProfile> | null) ?? {};
+      if (!isHost && !existingPresence[userId] && Object.keys(existingPresence).length >= MAX_PLAYERS) {
+        throw new Error(`This room has reached its ${MAX_PLAYERS}-player limit.`);
+      }
+
+      const joinedAt = existingPresence[userId]?.joinedAt ?? Date.now();
+      this.db = db;
+      this.userId = userId;
+      this.hostId = hostId;
+      this.activeRoomCode = roomCode;
+      this.joinedAt = joinedAt;
+      this.presenceMap = { ...existingPresence, [userId]: { name: safeName, joinedAt } };
+      this.processedIntentIds.clear();
+
+      await set(ref(db, this.roomPath(roomCode, `presence/${userId}`)), { name: safeName, joinedAt });
+      if (token !== this.sessionToken) return;
+      this.registerDisconnectHandler(db, roomCode, userId);
+
+      if (isHost) {
+        const hostStateSnap = await get(ref(db, this.roomPath(roomCode, 'hostState')));
+        if (token !== this.sessionToken) return;
+        if (!hostStateSnap.exists()) {
+          throw new Error('Could not restore the hosted room state.');
         }
+        const engine = GameEngine.restore(hostStateSnap.val() as PersistedEngineState);
+        for (const [id, profile] of Object.entries(this.presenceMap)) {
+          if (profile?.name) engine.addPlayer(id, profile.name, true);
+        }
+        this.engine = engine;
+        this.attachRoomListeners(db, roomCode, userId, safeName, token, true);
+        this.attachHostListeners(db, roomCode, token);
+        this.installLifecycleHandlers(token, true);
+
+        const expired = engine.resolveWiaTimeout();
+        await this.publish(expired.changedHands);
+        this.scheduleWiaTimer(Boolean(engine.publicState().wia));
+
+        this.update({
+          connected: true,
+          connecting: false,
+          isHost: true,
+          userId,
+          hostId,
+          roomId: roomCode,
+          playerName: safeName,
+          game: engine.publicState(),
+          hand: engine.getHand(userId),
+          notice: 'Resumed your hosted room.',
+          networkNote: 'Connected over HTTPS relay.',
+        });
+        return;
       }
-      if (!result?.game) {
-        throw new Error(lastError instanceof Error ? lastError.message : 'Could not reach the room creator. Check the invite link and try again.');
-      }
+
+      const handSnap = await get(ref(db, this.roomPath(roomCode, `hands/${userId}`)));
+      if (token !== this.sessionToken) return;
+      const initialHand = Array.isArray(handSnap.val()) ? (handSnap.val() as Card[]) : [];
+
+      this.attachRoomListeners(db, roomCode, userId, safeName, token, false);
+      this.installLifecycleHandlers(token, false);
 
       this.update({
         connected: true,
         connecting: false,
-        game: result.game,
-        hand: result.hand ?? [],
+        isHost: false,
+        userId,
+        hostId,
+        roomId: roomCode,
+        playerName: safeName,
+        game: existingPublic,
+        hand: initialHand,
         notice: '',
-        networkNote: 'Connected peer-to-peer.',
+        networkNote: existingPresence[hostId]
+          ? 'Connected over HTTPS relay.'
+          : 'Waiting for the room creator to come back online…',
       });
     } catch (error) {
       await this.leave(false);
@@ -434,221 +357,250 @@ export class WiaP2PStore {
     }
   }
 
-  private installSharedChannels(room: TrysteroRoom, fullRoomId: string, userId: string, isHost: boolean): void {
-    this.gameState = room.makeState('game', null, { roles: ['admin'], maxBytes: 14_000 });
-    this.profileState = room.makeUserState('profile', { name: 'Player', joinedAt: Date.now() }, { maxBytes: 512 });
-    this.intentAction = room.makeAction('intent', { kind: 'request' });
-    this.snapshotAction = room.makeAction('snapshot', { kind: 'request' });
-    this.privateHandAction = room.makeAction('private-hand');
+  private async allocateRoomCode(db: Database): Promise<string> {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const code = randomRoomCode();
+      const snap = await get(ref(db, this.roomPath(code, 'meta/hostId')));
+      if (!snap.exists()) return code;
+    }
+    return randomRoomCode();
+  }
 
-    this.gameState.onChange((game: PublicGameState | null) => {
+  private registerDisconnectHandler(db: Database, roomCode: string, userId: string): void {
+    const presenceRef = ref(db, this.roomPath(roomCode, `presence/${userId}`));
+    void onDisconnect(presenceRef).remove().catch(() => undefined);
+  }
+
+  private attachRoomListeners(
+    db: Database,
+    roomCode: string,
+    userId: string,
+    safeName: string,
+    token: number,
+    isHost: boolean,
+  ): void {
+    const unsubConn = onValue(ref(db, '.info/connected'), snap => {
+      if (token !== this.sessionToken) return;
+      const connected = Boolean(snap.val());
+      this.update({
+        connected,
+        networkNote: connected
+          ? (isHost || this.presenceMap[this.hostId]
+              ? 'Connected over HTTPS relay.'
+              : 'Waiting for the room creator to come back online…')
+          : 'Connection interrupted — reconnecting automatically…',
+      });
+      if (connected) {
+        this.registerDisconnectHandler(db, roomCode, userId);
+        void set(ref(db, this.roomPath(roomCode, `presence/${userId}`)), {
+          name: safeName,
+          joinedAt: this.joinedAt || Date.now(),
+        }).catch(() => undefined);
+        if (isHost && this.engine) this.flushHostWiaTimeout();
+      }
+    });
+
+    const unsubPublic = onValue(ref(db, this.roomPath(roomCode, 'public')), snap => {
+      if (token !== this.sessionToken) return;
+      const game = snap.val() as PublicGameState | null;
       if (game) this.update({ game });
-    }, { replay: true });
-
-    this.privateHandAction.onMessage((payload: { hand?: Card[] }) => {
-      if (Array.isArray(payload?.hand)) this.update({ hand: payload.hand });
     });
 
-    room.onError((error: { code?: string; message?: string }) => {
-      if (error?.code === 'room-full') {
-        this.setNotice(`This room has reached its ${MAX_PLAYERS}-player limit.`);
-      } else if (error?.code === 'peer-connect-failed') {
+    const unsubHand = onValue(ref(db, this.roomPath(roomCode, `hands/${userId}`)), snap => {
+      if (token !== this.sessionToken) return;
+      const hand = snap.val();
+      this.update({ hand: Array.isArray(hand) ? (hand as Card[]) : [] });
+    });
+
+    const unsubPresence = onValue(ref(db, this.roomPath(roomCode, 'presence')), snap => {
+      if (token !== this.sessionToken) return;
+      const next = (snap.val() as Record<string, PlayerProfile> | null) ?? {};
+      const previous = this.presenceMap;
+      this.presenceMap = next;
+
+      if (isHost && this.engine) {
+        this.reconcilePresenceWithEngine(previous, next);
+      } else if (this.snapshot.connected) {
         this.update({
-          networkNote: 'A direct path failed on this network. Try switching between Wi-Fi and mobile data; some networks need a TURN relay.',
+          networkNote: next[this.hostId]
+            ? 'Connected over HTTPS relay.'
+            : 'Waiting for the room creator to come back online…',
         });
-      } else if (error?.code === 'banned') {
-        this.setNotice('You can no longer join this room.');
-      } else if (error?.message) {
-        this.setNotice(error.message);
       }
     });
 
-    room.onUserJoin(({ userId: joinedId }: { userId: string }) => {
-      if (isHost) {
-        if (this.engine?.hasPlayer(joinedId)) {
-          this.engine.setConnected(joinedId, true);
-          this.publish();
-          this.syncPrivateHands([joinedId]);
-        }
-      } else if (joinedId === hostIdFromRoomId(fullRoomId) && this.snapshot.game) {
-        this.update({ connected: true, networkNote: 'Connected peer-to-peer.' });
-        void this.resyncGuestSnapshot(room, joinedId);
+    const unsubMetaHost = onValue(ref(db, this.roomPath(roomCode, 'meta/hostId')), snap => {
+      if (token !== this.sessionToken) return;
+      if (!snap.exists() && !isHost) {
+        this.update({
+          networkNote: 'The room creator closed the room.',
+          notice: 'The host ended this room.',
+        });
       }
     });
 
-    room.onUserLeave(({ userId: departedId }: { userId: string }) => {
-      if (isHost) {
-        this.engine?.setConnected(departedId, false);
-        this.publish();
+    this.unsubscribers.push(unsubConn, unsubPublic, unsubHand, unsubPresence, unsubMetaHost);
+  }
+
+  private attachHostListeners(db: Database, roomCode: string, token: number): void {
+    this.detachHostListeners();
+    const intentsRef = ref(db, this.roomPath(roomCode, 'intents'));
+    const unsubIntents = onChildAdded(intentsRef, snap => {
+      if (token !== this.sessionToken || !this.engine) return;
+      const intentKey = snap.key;
+      if (!intentKey || this.processedIntentIds.has(intentKey)) return;
+      this.processedIntentIds.add(intentKey);
+
+      const record = snap.val() as IntentRecord | null;
+      if (!record?.actorId || !record?.intent) {
+        void remove(ref(db, this.roomPath(roomCode, `intents/${intentKey}`))).catch(() => undefined);
+        return;
       }
-      if (departedId === this.snapshot.hostId || departedId === hostIdFromRoomId(fullRoomId)) {
-        this.update({ connected: false, networkNote: 'Waiting for the room creator to reconnect…' });
-      }
+
+      const result = this.handleHostIntent(record.actorId, record.intent);
+      const updates: Record<string, unknown> = {
+        [this.roomPath(roomCode, `intents/${intentKey}`)]: null,
+        [this.roomPath(roomCode, `responses/${record.actorId}/${intentKey}`)]: cleanJson(result),
+      };
+      void update(ref(db), updates).catch(() => undefined);
     });
+    this.hostUnsubscribers.push(unsubIntents);
+  }
 
-    if (isHost) {
-      this.intentAction.onRequest((intent: PlayerIntent, context: { userId: string }) => {
-        return this.handleHostIntent(context.userId, intent);
-      });
-
-      this.snapshotAction.onRequest((payload: { name?: string }, context: { userId: string }) => {
-        const name = String(payload?.name ?? 'Player').slice(0, 18) || 'Player';
-        const wasKnown = Boolean(this.engine?.hasPlayer(context.userId));
-        this.engine?.addPlayer(context.userId, name, true);
-        this.publish();
-        if (!wasKnown) this.syncPrivateHands([context.userId]);
-        if (!this.engine) throw new Error('The host game state is unavailable.');
-        return {
-          game: this.engine.publicState(),
-          hand: this.engine.getHand(context.userId),
-        } satisfies SnapshotResponse;
-      });
-
-      this.profileState.onChange((profile: PlayerProfile | null, meta: { userId: string; removed?: boolean }) => {
-        if (!this.engine || meta.userId === userId) return;
-        if (meta.removed) {
-          this.engine.setConnected(meta.userId, false);
-          this.publish();
-        } else if (profile?.name) {
-          const wasKnown = this.engine.hasPlayer(meta.userId);
-          this.engine.addPlayer(meta.userId, profile.name, true);
-          this.publish();
-          if (!wasKnown) this.syncPrivateHands([meta.userId]);
-        }
-      }, { replay: true });
+  private detachHostListeners(): void {
+    while (this.hostUnsubscribers.length) {
+      this.hostUnsubscribers.pop()?.();
+    }
+    if (this.wiaTimer !== null) {
+      window.clearTimeout(this.wiaTimer);
+      this.wiaTimer = null;
     }
   }
 
-  private handleHostIntent(userId: string, intent: PlayerIntent): ActionResult {
-    if (!this.engine) return { ok: false, error: 'The host game state is unavailable.' };
-    const mutation = this.engine.applyIntent(userId, intent);
-    // A late Wia press can resolve the timeout as part of this request.
-    // Publish any resulting state/hand changes even when the press itself is rejected.
+  private reconcilePresenceWithEngine(
+    previous: Record<string, PlayerProfile>,
+    next: Record<string, PlayerProfile>,
+  ): void {
+    if (!this.engine) return;
+    let changed = false;
+    const changedHands: string[] = [];
+
+    for (const [id, profile] of Object.entries(next)) {
+      if (!profile?.name) continue;
+      if (!this.engine.hasPlayer(id) || !previous[id]) {
+        this.engine.addPlayer(id, profile.name, true);
+        changedHands.push(id);
+        changed = true;
+      }
+    }
+
+    for (const id of Object.keys(previous)) {
+      if (!next[id] && id !== this.userId && this.engine.hasPlayer(id)) {
+        this.engine.setConnected(id, false);
+        changed = true;
+      }
+    }
+
+    if (changed) void this.publish(changedHands);
+  }
+
+  private handleHostIntent(actorId: string, intent: PlayerIntent): ActionResult {
+    if (!this.engine) return { ok: false, error: 'The room host is still syncing.' };
+    const mutation = this.engine.applyIntent(actorId, intent);
     if (mutation.result.ok || mutation.changedHands.length > 0 || mutation.wiaStarted) {
-      this.afterMutation(mutation.changedHands, mutation.wiaStarted);
+      void this.publish(mutation.changedHands);
+      this.scheduleWiaTimer(mutation.wiaStarted);
     }
     if (!mutation.result.ok) return mutation.result;
-    return { ...mutation.result, hand: this.engine.getHand(userId) };
+    return { ...mutation.result, hand: this.engine.getHand(actorId) };
   }
 
   async act(intent: PlayerIntent): Promise<ActionResult> {
-    if (!this.snapshot.connected || !this.room) return { ok: false, error: 'You are not connected to a room.' };
-    if (this.snapshot.isHost) {
-      const result = this.handleHostIntent(this.snapshot.userId, intent);
+    if (!this.db || !this.activeRoomCode || !this.snapshot.connected) {
+      return { ok: false, error: 'You are not connected to a room.' };
+    }
+    if (this.snapshot.isHost && this.engine) {
+      const result = this.handleHostIntent(this.userId, intent);
       if (!result.ok && result.error) this.setNotice(result.error);
+      else this.setNotice('');
       return result;
     }
 
+    const db = this.db;
+    const roomCode = this.activeRoomCode;
+    const token = this.sessionToken;
+    const intentRef = push(ref(db, this.roomPath(roomCode, 'intents')));
+    const intentKey = intentRef.key;
+    if (!intentKey) return { ok: false, error: 'Could not send that action.' };
+
+    const record: IntentRecord = {
+      actorId: this.userId,
+      intent: cleanJson(intent),
+      createdAt: Date.now(),
+    };
+
     try {
-      const result = await this.intentAction.request(intent, {
-        target: this.snapshot.hostId,
-        timeoutMs: 10_000,
-      }) as ActionResult;
+      const responsePromise = this.waitForIntentResponse(db, roomCode, this.userId, intentKey, token);
+      await set(intentRef, record);
+      const result = await responsePromise;
       if (result?.hand) this.update({ hand: result.hand });
       if (!result?.ok && result?.error) this.setNotice(result.error);
       else this.setNotice('');
       return result;
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'The host did not respond.';
+      const message = error instanceof Error ? error.message : 'The room host did not respond.';
       this.setNotice(`Move not confirmed: ${message}`);
       return { ok: false, error: message };
     }
   }
 
-  private afterMutation(changedHands: string[], wiaStarted: boolean): void {
-    this.publish();
-    if (changedHands.length) this.syncPrivateHands(changedHands);
-    this.scheduleWiaTimer(wiaStarted);
-  }
+  private waitForIntentResponse(
+    db: Database,
+    roomCode: string,
+    userId: string,
+    intentKey: string,
+    token: number,
+  ): Promise<ActionResult> {
+    const responseRef = ref(db, this.roomPath(roomCode, `responses/${userId}/${intentKey}`));
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let unsubscribe: Unsubscribe = () => undefined;
+      const timer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        unsubscribe();
+        reject(new Error('Request timed out. Wait for the host and try again.'));
+      }, INTENT_TIMEOUT_MS);
 
-  private installLifecycleHandlers(room: TrysteroRoom, fullRoomId: string, userId: string, isHost: boolean): void {
-    this.cleanupLifecycle?.();
-    const hostId = hostIdFromRoomId(fullRoomId);
-    const onWake = () => {
-      if (this.room !== room) return;
-      if (isHost) {
-        if (!this.engine) return;
-        const expired = this.engine.resolveWiaTimeout();
-        if (expired.result.ok) {
-          this.afterMutation(expired.changedHands, false);
-        } else {
-          this.publish();
-          const reachable = Object.keys(room.getUsers?.() ?? {}).filter(id => id !== userId && this.engine?.hasPlayer(id));
-          if (reachable.length) this.syncPrivateHands(reachable);
-          this.scheduleWiaTimer(Boolean(this.engine.publicState().wia));
-        }
-        return;
-      }
-      if (document.visibilityState === 'visible') {
-        void this.resyncGuestSnapshot(room, hostId);
-      }
-    };
-
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') onWake();
-    };
-    const onOnline = () => onWake();
-
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('online', onOnline);
-    this.cleanupLifecycle = () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('online', onOnline);
-    };
-  }
-
-  private async resyncGuestSnapshot(room: TrysteroRoom, hostId: string): Promise<void> {
-    if (this.room !== room || this.resyncInFlight || !this.snapshotAction) return;
-    if (!this.snapshot.playerName || this.snapshot.isHost) return;
-    this.resyncInFlight = true;
-    try {
-      const users = room.getUsers?.() ?? {};
-      if (!users[hostId]) {
-        this.update({ networkNote: 'Reconnecting to the room creator…' });
-        await waitForHost(room, hostId, 10_000);
-        if (this.room !== room) return;
-      }
-      const result = await this.snapshotAction.request(
-        { name: this.snapshot.playerName },
-        { target: hostId, timeoutMs: SNAPSHOT_TIMEOUT_MS },
-      ) as SnapshotResponse;
-      if (this.room !== room || !result?.game) return;
-      this.update({
-        connected: true,
-        connecting: false,
-        game: result.game,
-        hand: result.hand ?? [],
-        notice: '',
-        networkNote: 'Connected peer-to-peer.',
+      unsubscribe = onValue(responseRef, snap => {
+        if (settled || token !== this.sessionToken || !snap.exists()) return;
+        settled = true;
+        window.clearTimeout(timer);
+        unsubscribe();
+        const result = snap.val() as ActionResult;
+        void remove(responseRef).catch(() => undefined);
+        resolve(result);
       });
-    } catch {
-      if (this.room === room && !this.snapshot.connected) {
-        this.update({ networkNote: 'Connection interrupted. Keep this tab open or tap Join again once back online.' });
-      }
-    } finally {
-      this.resyncInFlight = false;
-    }
+    });
   }
 
-  private publish(): void {
-    if (!this.engine || !this.gameState) return;
+  private async publish(changedHands: string[] = []): Promise<void> {
+    if (!this.db || !this.activeRoomCode || !this.engine) return;
+    const roomCode = this.activeRoomCode;
     const game = this.engine.publicState();
-    this.gameState.set(game);
-    this.update({ game, hand: this.engine.getHand(this.snapshot.userId) });
-    if (this.snapshot.isHost && this.activeRoomId && this.snapshot.userId) {
-      saveHostSnapshot(this.activeRoomId, this.snapshot.userId, this.engine);
+    const updates: Record<string, unknown> = {
+      [this.roomPath(roomCode, 'public')]: cleanJson(game),
+      [this.roomPath(roomCode, 'hostState')]: cleanJson(this.engine.exportState()),
+      [this.roomPath(roomCode, 'meta/updatedAt')]: Date.now(),
+    };
+    for (const playerId of new Set(changedHands)) {
+      updates[this.roomPath(roomCode, `hands/${playerId}`)] = cleanJson(this.engine.getHand(playerId));
     }
-  }
-
-  private syncPrivateHands(playerIds: string[]): void {
-    if (!this.engine || !this.privateHandAction) return;
-    for (const playerId of new Set(playerIds)) {
-      const hand = this.engine.getHand(playerId);
-      if (playerId === this.snapshot.userId) {
-        this.update({ hand });
-      } else {
-        void this.privateHandAction.send({ hand }, { target: playerId }).catch(() => undefined);
-      }
+    this.update({ game, hand: this.engine.getHand(this.userId) });
+    try {
+      await update(ref(this.db), updates);
+    } catch {
+      this.update({ networkNote: 'Sync delayed — will retry automatically when back online.' });
     }
   }
 
@@ -661,35 +613,82 @@ export class WiaP2PStore {
     const game = this.engine.publicState();
     if (!wiaStarted || !game.wia) return;
     const wait = Math.max(0, game.wia.deadline - Date.now()) + 40;
-    this.wiaTimer = window.setTimeout(() => {
-      if (!this.engine) return;
-      const mutation = this.engine.resolveWiaTimeout();
-      if (mutation.result.ok) this.afterMutation(mutation.changedHands, false);
-    }, wait);
+    this.wiaTimer = window.setTimeout(() => this.flushHostWiaTimeout(), wait);
+  }
+
+  private flushHostWiaTimeout(): void {
+    if (!this.snapshot.isHost || !this.engine) return;
+    const mutation = this.engine.resolveWiaTimeout();
+    if (mutation.result.ok) {
+      void this.publish(mutation.changedHands);
+      this.scheduleWiaTimer(false);
+    }
+  }
+
+  private installLifecycleHandlers(token: number, isHost: boolean): void {
+    this.cleanupLifecycle?.();
+    const onWake = () => {
+      if (token !== this.sessionToken || !this.db || !this.activeRoomCode) return;
+      if (isHost && this.engine) {
+        this.flushHostWiaTimeout();
+        this.scheduleWiaTimer(Boolean(this.engine.publicState().wia));
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') onWake();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onWake);
+    this.cleanupLifecycle = () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onWake);
+    };
   }
 
   async leave(clearNotice = true): Promise<void> {
-    if (this.wiaTimer !== null) window.clearTimeout(this.wiaTimer);
-    this.wiaTimer = null;
+    const prevDb = this.db;
+    const prevRoom = this.activeRoomCode;
+    const prevUserId = this.userId;
+    const wasHost = this.snapshot.isHost;
+    const prevEngine = this.engine;
+
+    this.sessionToken += 1;
+    this.detachHostListeners();
     this.cleanupLifecycle?.();
     this.cleanupLifecycle = null;
-    this.resyncInFlight = false;
-    if (clearNotice && this.snapshot.isHost && this.activeRoomId) {
-      clearHostSnapshot(this.activeRoomId);
+    while (this.unsubscribers.length) {
+      this.unsubscribers.pop()?.();
     }
-    const room = this.room;
-    this.room = null;
+
+    if (prevDb && prevRoom && prevUserId && clearNotice) {
+      try {
+        if (wasHost) {
+          const cleanup: Record<string, unknown> = {
+            [this.roomPath(prevRoom, `presence/${prevUserId}`)]: null,
+            [this.roomPath(prevRoom, 'public')]: null,
+            [this.roomPath(prevRoom, 'hostState')]: null,
+            [this.roomPath(prevRoom, 'meta/updatedAt')]: null,
+          };
+          const knownIds = prevEngine ? Object.keys(prevEngine.exportState().hands) : [prevUserId];
+          for (const pid of new Set(knownIds)) {
+            cleanup[this.roomPath(prevRoom, `hands/${pid}`)] = null;
+          }
+          await update(ref(prevDb), cleanup);
+          await remove(ref(prevDb, this.roomPath(prevRoom, 'meta/hostId')));
+        } else {
+          await remove(ref(prevDb, this.roomPath(prevRoom, `presence/${prevUserId}`)));
+        }
+      } catch {
+        // Ignore network errors while leaving.
+      }
+    }
+
+    this.db = null;
     this.engine = null;
-    this.activeRoomId = '';
-    this.gameState = null;
-    this.profileState = null;
-    this.intentAction = null;
-    this.snapshotAction = null;
-    this.privateHandAction = null;
-    if (room && !this.leaveRequested) {
-      this.leaveRequested = true;
-      try { await room.leave(); } catch { /* The room may already be disconnected. */ }
-    }
+    this.activeRoomCode = '';
+    this.hostId = '';
+    this.presenceMap = {};
+    this.processedIntentIds.clear();
     this.update({
       ...initialSnapshot,
       notice: clearNotice ? '' : this.snapshot.notice,
@@ -697,14 +696,14 @@ export class WiaP2PStore {
   }
 }
 
-export const gameStore = new WiaP2PStore();
+export const gameStore = new WiaFirebaseStore();
 
-export function makeRoomInvite(fullRoomId: string): string {
+export function makeRoomInvite(roomCode: string): string {
   const url = new URL(window.location.href);
-  url.hash = fullRoomId;
+  url.hash = extractRoomId(roomCode);
   return url.toString();
 }
 
-export function getDisplayRoomCode(fullRoomId: string): string {
-  return roomSlug(fullRoomId);
+export function getDisplayRoomCode(roomCode: string): string {
+  return extractRoomId(roomCode) || '------';
 }

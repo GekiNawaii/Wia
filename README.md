@@ -4,153 +4,99 @@
 
 **Play now at [https://gekinawaii.github.io/Wia-no/](https://gekinawaii.github.io/Wia-no/)**
 
-**Wia** is a lightweight, browser-based multiplayer card game built for the group chat. Open a room, share the invite link, and play with up to **20 players** directly in your browser — with **no login, no accounts, no ads, no database, and no dedicated game server**.
+**Wia** is a lightweight, browser-based multiplayer card game built for the group chat. Open a room, share a 6-character code or invite link, and play with up to **20 players** from any network — **no sign-up, no accounts, no ads, no downloads, and no TURN relay required**.
 
 ---
 
 ## What It Can Do
 
-- **Play instantly, anonymously:** Enter a nickname (up to 18 characters) and jump straight in — no sign-up or downloads.
-- **2 to 20 players per room:** Designed around rooms of up to 20 players using peer-to-peer WebRTC networking.
-- **Shareable invite links:** Copy the full invite link from the lobby (encoded in the URL fragment `#...`) and drop it in any chat.
-- **Customizable house rules:** The room host can tweak draw stacking, final-card restrictions, and the Wia reaction timer right from the home screen or lobby.
-- **Late joining:** Friends can still join after a match has started — they receive a fresh starting hand and are appended to the turn order.
-- **Custom room backgrounds:** Hosts can style the table with a preset gradient (*Midnight*, *Violet haze*, *Ocean*, *Warm dusk*), a solid color picker, or any direct `http://` / `https://` image URL.
-- **Mobile & desktop friendly:** Responsive layout with lightweight CSS transform/opacity animations and automatic `prefers-reduced-motion` support.
-- **Round replay:** When someone wins, the host can reset everyone back to the lobby with **Play again**.
-- **Disconnect handling:** If the active player disconnects during their turn, the turn automatically moves on so the table doesn't stall.
+- **Works on any network:** Syncs over standard HTTPS/WebSocket (`wss://` port 443) via **Firebase Realtime Database** (free Spark plan) — works on Wi-Fi, 4G/5G, VPNs, school/work networks, and strict routers where WebRTC gets blocked.
+- **No login screen, strict hand privacy:** Players silently authenticate with **Firebase Anonymous Auth**. Security rules guarantee each player can only read their own `hands/{uid}` and submit moves under their own `uid` — only the room host can read `hostState` or modify `public`.
+- **Short room codes & invite links:** Share the 6-character room code or the full `#CODE` invite link.
+- **2 to 20 players per room:** Switch tabs or refresh freely without losing your seat or hand. Even if the host refreshes or temporarily disconnects, reopening the same room code automatically restores the entire match.
+- **Late joining:** Friends can join after a match has started — they receive a fresh starting hand and are appended to turn order.
+- **Customizable house rules:** Draw card stacking, final-card restrictions, and the Wia reaction timer.
+- **Custom room backgrounds:** Preset gradients, solid color picker, or any direct `http://` / `https://` image URL.
+- **Mobile & desktop friendly:** Responsive layout with lightweight CSS animations and `prefers-reduced-motion` support.
 
 ---
 
 ## How to Play
 
-### Goal
-Be the first player to empty your hand — and don't forget to call **Wia** when you're down to your last card!
+### The Deck (108-card pack, original artwork)
+- **0** (Red, Yellow, Green, Blue): 1 per color
+- **1–9** (Red, Yellow, Green, Blue): 2 per color
+- **Skip (`⊘`)**, **Reverse (`↻`)**, **+2**: 2 per color each
+- **Wild (`✦`)**, **Wild +4 (`+4`)**: 4 each
 
-### The Deck
-Each standard 108-card pack uses original card artwork and includes:
+Starting hands deal **7 cards**; opening card is always a number card. Extra packs are added and reshuffled automatically as needed.
 
-| Card | Quantity per Pack | Effect |
-| --- | --- | --- |
-| **0** (Red, Yellow, Green, Blue) | 1 per color | Number card |
-| **1–9** (Red, Yellow, Green, Blue) | 2 per color | Number card |
-| **Skip (`⊘`)** | 2 per color | Skips the next player (when not stacking) |
-| **Reverse (`↻`)** | 2 per color | Reverses turn direction (acts like Skip with 2 players) |
-| **+2** | 2 per color | Adds `+2` to the pending draw penalty |
-| **Wild (`✦`)** | 4 | Play on any card and choose the next active color |
-| **Wild +4 (`+4`)** | 4 | Choose the next active color and add `+4` to the pending draw penalty |
+### Rules
+- Match the **active color** or **face**, or play a **Wild / +4** (picking a color).
+- **Draw keeps your turn:** Drawing 1 card (once per turn) or taking a draw penalty does not auto-skip your turn — play a legal card or press **End turn**.
+- **Stacking (host setting):** Same number or same color *(default)*, no stacking, or unrestricted (`+2`/`+4` on pending `+2`/`+4`).
+- **Final card (host setting):** Number only *(default)*, utility only, or any card.
+- **Wia / Catch (2–5s timer):** When 1 card remains, press **WIA!** before anyone else presses **CATCH!** — otherwise draw **+2** cards.
 
-- Starting hands deal **7 cards** by default (the engine supports 3–12).
-- The opening card on the table is always a **number card**.
-- For larger rooms, extra 108-card packs are added automatically, and the discard pile is reshuffled whenever the draw pile runs low.
+---
 
-### Turn Rules
-1. Match the **active color** or **face** of the top card, or play a **Wild / +4** (choosing a color).
-2. **Draw keeps your turn:** Drawing a card (or accepting a stacked draw penalty) does **not** automatically skip your turn. You can still play a legal card or press **End turn**.
-   - A normal 1-card draw can only be used **once per turn**.
-   - If a draw penalty (`+2` / `+4`) is active, you must either stack a compatible draw card or draw the penalty before ending your turn.
+## Security: How the Firebase API Key Is Protected
 
-### Customizable House Rules (Host Settings)
-- **Draw card stacking**
-  - **Same number or same color** *(default)* — stack a draw card matching the top card's face or active color.
-  - **No stacking** — pending draw penalties must be drawn immediately.
-  - **No restriction** — any `+2` or `+4` can stack on any pending `+2` or `+4`.
-- **Final card must be**
-  - **Number card only** *(default)* — you cannot win on a utility card.
-  - **Utility card only** — your winning card must be a non-number card (Skip, Reverse, `+2`, Wild, or `+4`).
-  - **Any card** — win with whatever legal card empties your hand.
-- **Wia reaction window**
-  - Choose **2, 3 *(default)*, 4, or 5 seconds**.
+Because Wia is a static website, **any** `VITE_*` value (including a Firebase Web `apiKey`) is sent to players' browsers at runtime — that is how Firebase web apps are designed to work. A Firebase `apiKey` only *identifies* your project; it does **not** grant database access.
 
-### The Wia / Catch Quick-Time Event
-Whenever a play leaves someone with **1 card** left, the game pauses for a reaction race:
-- That player sees **WIA!**.
-- Every other player sees **CATCH!**.
-- The **first valid request accepted by the host** wins:
-  - If the one-card player calls **Wia** in time, they are safe and play continues.
-  - If another player hits **Catch** first — or the timer runs out — the one-card player draws **2 penalty cards**.
+Wia protects your project with **4 real layers**:
+
+1. **HTTP Referrer restriction on your API key** *(stops other websites from using your key)*
+   - Open [Google Cloud Console](https://console.cloud.google.com/apis/credentials) → select your Firebase project → click your **Browser key** (auto-created by Firebase).
+   - Under **Set an application restriction**, select **Websites** and add:
+     - `https://gekinawaii.github.io/*`
+     - `http://localhost:5173/*` *(optional, for local dev)*
+   - Click **Save**. Requests using your key from any other website are rejected by Google.
+2. **Firebase Anonymous Auth + strict [`database.rules.json`](database.rules.json)**
+   - Blocks all unauthenticated requests (`auth != null`).
+   - Blocks global listing (`rooms/.read: false`).
+   - Restricts `hands/{uid}` and `responses/{uid}` so players can **only** read their own hand and move responses.
+   - Restricts `hostState`, `public`, and `hands/*` writes strictly to the room creator's verified `auth.uid`.
+   - Restricts `intents` so nobody can spoof another player's `actorId`.
+3. **GitHub Actions Secrets**
+   - Credentials are injected at build time from **GitHub → Settings → Secrets and variables → Actions** and never committed to git.
+4. **Free Spark plan (no credit card)**
+   - With no billing attached, you can never receive a surprise charge even under abuse.
+5. *(Optional)* Enable **Firebase App Check (reCAPTCHA v3)** in Firebase Console to block automated non-browser bots.
+
+---
+
+## Firebase Setup (Once)
+
+1. Go to [Firebase Console](https://console.firebase.google.com/) → create a free project (**Spark plan**, no credit card).
+2. **Build → Authentication → Get started → Sign-in method → Anonymous → Enable → Save.**
+3. **Build → Realtime Database → Create Database** (pick nearest region, start in **locked mode**).
+4. In **Realtime Database → Rules**, paste [`database.rules.json`](database.rules.json) and click **Publish**.
+5. **Project settings → Your apps → Web (`</>`)** → register an app and copy the 5 values into **GitHub → Settings → Secrets and variables → Actions**:
+   - `VITE_FIREBASE_API_KEY`
+   - `VITE_FIREBASE_AUTH_DOMAIN`
+   - `VITE_FIREBASE_DATABASE_URL`
+   - `VITE_FIREBASE_PROJECT_ID`
+   - `VITE_FIREBASE_APP_ID`
+6. Restrict your Browser API key to `https://gekinawaii.github.io/*` in Google Cloud Console (Step 1 above).
+7. Re-run **Actions → Deploy to GitHub Pages**.
 
 ---
 
 ## Built With
 
-- **[React 19](https://react.dev/) + [TypeScript 5.7](https://www.typescriptlang.org/)** — UI and strict type checking
-- **[Vite 6](https://vite.dev/)** — fast dev server and static production builds (`base: './'`)
-- **[Trystero](https://trystero.dev/) (`^0.27.0`)** — serverless WebRTC peer discovery and messaging, using the experimental `scale()` overlay (`MAX_DIRECT_PEERS = 6`, `MAX_PLAYERS = 20`)
-- **[Lucide React](https://lucide.dev/)** — crisp icon set
-- **CSS3** — custom card faces, responsive layout, and transform/opacity animations (no heavy animation framework)
-- **GitHub Pages + GitHub Actions** — free static HTTPS deployment (`.github/workflows/deploy.yml`)
-
----
-
-## How It Works Without a Server or Database
-
-- **Host-authoritative P2P:** The room creator's browser runs the rules engine, keeps the deck, validates every move, and publishes only the **public** game state (player names, card counts, turn, top card, active color, rules, room theme, and Wia deadline).
-- **Private hands:** Complete hands are **never** published in shared room state. Each player receives only their own hand via a targeted peer-to-peer message.
-- **Discovery & invite links:** Browsers find each other using Trystero's default public signaling relays (Nostr) and public STUN servers to establish direct WebRTC connections. The full invite link is required because there is no database to map a short room code back to the host's peer identity.
-- **Privacy:** Invite IDs live in the URL fragment (`#...`), so they are not sent as a page request to the static host. There are no accounts, cookies, ads, analytics, tracking SDKs, or audio/video streams.
-
----
-
-## Known Limitations
-
-- **Host must stay open:** If the room creator closes or refreshes their tab, the match cannot continue (there is no host migration or recovery yet).
-- **Public relay & NAT traversal dependency:** While you don't host a server, initial connections depend on third-party public signaling relays and STUN servers. Some strict corporate/mobile networks block direct WebRTC and require a TURN relay (not configured).
-- **Experimental 20-player overlay:** Trystero's `scale()` plugin is marked experimental by its maintainer; real-world performance across 10–20 mixed phones/desktops and networks should be tested before relying on it for large events.
-- **Casual trust model:** Because the host runs the rules engine in their browser, the host's memory necessarily holds all players' hands. Wia is built for casual play with friends, not tamper-proof competitive tournaments.
-
----
+- **React 19 + TypeScript 5.7 + Vite 6**
+- **Firebase 11** (Realtime Database + Anonymous Auth)
+- **Lucide React** + pure CSS3 animations (`prefers-reduced-motion`)
+- **GitHub Pages + GitHub Actions**
 
 ## Run Locally
 
-Requires **Node.js 20.19+** or **22.12+** and **npm**.
+Create a `.env.local` file (already gitignored) with the 5 `VITE_FIREBASE_*` values, then:
 
 ```bash
 npm install
 npm run dev
 ```
 
-Open the local URL printed by Vite (usually `http://localhost:5173`).
-
-> **Tip for testing alone:** Use separate browser profiles or an incognito/private window — tabs in the same browser profile share Trystero's default local identity.
-
-Build for production:
-
-```bash
-npm run build
-```
-
-The static site is output to `dist/` and can be hosted on any static HTTPS host (such as GitHub Pages, already configured in [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)).
-
-Before sharing publicly, consider changing `APP_ID` in [`src/lib/p2p.ts`](src/lib/p2p.ts) to a namespace unique to your deployment (e.g., `your-username/wia-card-game-v1`). Everyone playing together must load the same build and `APP_ID`.
-
----
-
-## Project Structure
-
-```text
-wia-card-game/
-├── .github/workflows/deploy.yml  # GitHub Pages auto-deploy workflow
-├── src/
-│   ├── components/CardView.tsx   # Original card faces and card back
-│   ├── game/engine.ts            # Rules engine and host-side state
-│   ├── lib/p2p.ts                # Trystero WebRTC room, actions, and state sync
-│   ├── App.tsx                   # Home, lobby, table, and customization UI
-│   ├── main.tsx                  # React entry point
-│   ├── styles.css                # Responsive styling and CSS animations
-│   └── types.ts                  # Shared TypeScript types
-├── AGENTS.md                     # Architecture & development guardrails
-├── index.html
-├── package.json
-└── vite.config.ts
-```
-
----
-
-## References
-
-- [Trystero documentation](https://trystero.dev/docs/getting-started/)
-- [Scaling large rooms in Trystero](https://trystero.dev/docs/scaling/)
-- [Shared and per-user state](https://trystero.dev/docs/state/)
-- [Actions and RPC](https://trystero.dev/docs/actions/)
-- [TURN and NAT traversal](https://trystero.dev/docs/connections/)
+To test two players on one computer, use a **Private/Incognito window** or a second browser profile (normal tabs in the same profile share Firebase's anonymous auth session in IndexedDB).
