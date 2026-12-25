@@ -127,6 +127,7 @@ export type PlayerIntent =
   | { type: 'SET_RULES'; settings: GameSettings }
   | { type: 'SET_BACKGROUND'; background: RoomBackground }
   | { type: 'SET_AVATAR'; avatar: string }
+  | { type: 'TRANSFER_HOST'; targetId: string }
   | { type: 'RESET_ROUND' };
 
 export interface PlayerProfile {

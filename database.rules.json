@@ -10,7 +10,7 @@
         "meta": {
           ".read": "auth != null",
           "hostId": {
-            ".write": "auth != null && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && !newData.exists()))",
+            ".write": "auth != null && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && (!newData.exists() || root.child('rooms/' + $roomCode + '/presence/' + newData.val()).exists())) || (data.exists() && newData.val() === auth.uid && !root.child('rooms/' + $roomCode + '/presence/' + data.val()).exists()))",
             ".validate": "!newData.exists() || newData.isString()"
           },
           "updatedAt": {

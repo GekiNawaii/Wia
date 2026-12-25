@@ -194,8 +194,11 @@ a { color: inherit; text-decoration: none; }
 .avatar-header-btn { padding: 0; border: 0; background: transparent; border-radius: 11px; cursor: pointer; display: inline-flex; }
 .avatar-header-btn .player-avatar { width: 34px; height: 34px; border-radius: 10px; border-color: rgba(241,199,123,.5); }
 .avatar-header-btn:hover .player-avatar { border-color: #ffe08a; }
-.lobby-avatar-btn { padding: 4px 9px; border: 1px solid rgba(255,255,255,.16); border-radius: 7px; color: #dbe5f0; background: rgba(255,255,255,.06); font-size: 9px; font-weight: 600; }
+.lobby-avatar-btn { display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; border: 1px solid rgba(255,255,255,.16); border-radius: 7px; color: #dbe5f0; background: rgba(255,255,255,.06); font-size: 9px; font-weight: 600; white-space: nowrap; }
 .lobby-avatar-btn:hover { border-color: rgba(241,199,123,.6); color: #ffe08a; }
+.lobby-host-btn { border-color: rgba(241,199,123,.32); color: #f5d896; background: rgba(241,199,123,.08); }
+.popover-host-transfer { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,.12); display: grid; gap: 7px; }
+.popover-host-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .avatar-modal { width: min(430px, 100%); }
 .avatar-modal-preview { display: flex; align-items: center; gap: 14px; margin-top: 20px; padding: 12px; border: 1px solid rgba(255,255,255,.1); border-radius: 12px; background: rgba(6,13,26,.34); }
 .avatar-modal-preview div:last-child { display: grid; gap: 3px; }

@@ -221,7 +221,7 @@ function cleanBackground(background: RoomBackground): RoomBackground {
 
 export class GameEngine {
   readonly roomId: string;
-  readonly hostId: string;
+  hostId: string;
   private players = new Map<string, InternalPlayer>();
   private turnOrder: string[] = [];
   private hands: Record<string, Card[]> = {};
@@ -267,6 +267,15 @@ export class GameEngine {
     return this.players.has(playerId);
   }
 
+  promoteHost(newHostId: string): boolean {
+    if (this.hostId === newHostId) return false;
+    const player = this.players.get(newHostId);
+    if (!player) return false;
+    this.hostId = newHostId;
+    this.touch(`${player.name} is now the room host.`);
+    return true;
+  }
+
   exportState(): PersistedEngineState {
     return {
       versionTag: 1,
@@ -305,7 +314,7 @@ export class GameEngine {
     };
   }
 
-  static restore(saved: PersistedEngineState): GameEngine {
+  static restore(saved: PersistedEngineState, connectedIds?: ReadonlySet<string>): GameEngine {
     if (!saved || saved.versionTag !== 1 || !saved.roomId || !saved.hostId || !Array.isArray(saved.players)) {
       throw new Error('Saved room data is invalid.');
     }
@@ -324,7 +333,7 @@ export class GameEngine {
           id: player.id,
           name: String(player.name ?? 'Player').slice(0, 18) || 'Player',
           ...(cleanAvatar(player.avatar) ? { avatar: cleanAvatar(player.avatar) } : {}),
-          connected: player.id === saved.hostId,
+          connected: connectedIds ? connectedIds.has(player.id) : player.id === saved.hostId,
           joinedAt: Number(player.joinedAt) || Date.now(),
         },
       ]),
@@ -509,6 +518,14 @@ export class GameEngine {
       case 'SET_AVATAR': {
         const error = this.updateAvatar(actorId, intent.avatar);
         return error ? fail(error) : { result: { ok: true }, changedHands: [], wiaStarted: false };
+      }
+      case 'TRANSFER_HOST': {
+        if (actorId !== this.hostId) return fail('Only the room host can transfer host.');
+        if (!this.players.has(intent.targetId) || !this.players.get(intent.targetId)?.connected) {
+          return fail('Choose a connected player to become host.');
+        }
+        this.promoteHost(intent.targetId);
+        return { result: { ok: true }, changedHands: [], wiaStarted: false };
       }
       case 'PLAY_CARD':
         return this.playCard(actorId, intent.cardId, intent.chosenColor, intent.swapTargetId);

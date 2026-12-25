@@ -1514,6 +1514,16 @@ function RoomScreen({
                     {player.id === myId && (
                       <button type="button" className="lobby-avatar-btn" onClick={() => setAvatarOpen(true)}>{t.avatarBtn}</button>
                     )}
+                    {isHost && player.id !== myId && player.connected && (
+                      <button
+                        type="button"
+                        className="lobby-avatar-btn lobby-host-btn"
+                        title={t.transferHostTitle}
+                        onClick={() => void gameStore.transferHost(player.id)}
+                      >
+                        <Crown size={11} /> {t.makeHost}
+                      </button>
+                    )}
                     {player.isHost && <span className="host-label"><Crown size={12} /> {t.hostBadge}</span>}
                     <span className={`presence-dot ${player.connected ? 'online' : ''}`} />
                   </div>
@@ -1560,6 +1570,26 @@ function RoomScreen({
               <p><b>{t.varLabel}:</b> {t.ruleVarText(Boolean(game.settings.varRule))}</p>
               <p><b>{t.restock}:</b> {t.ruleRestockText(game.settings.restockDraw !== false)}</p>
               <p><b>{t.wiaTimer}:</b> {t.ruleWiaText(game.settings.wiaSeconds)}</p>
+              {isHost && opponents.some(player => player.connected) && (
+                <div className="popover-host-transfer">
+                  <b>{t.transferHostTitle}</b>
+                  <div className="popover-host-list">
+                    {opponents.filter(player => player.connected).map(player => (
+                      <button
+                        key={player.id}
+                        type="button"
+                        className="lobby-avatar-btn lobby-host-btn"
+                        onClick={() => {
+                          setRulesOpen(false);
+                          void gameStore.transferHost(player.id);
+                        }}
+                      >
+                        <Crown size={11} /> {player.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

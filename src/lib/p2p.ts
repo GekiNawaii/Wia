@@ -6,6 +6,7 @@ import {
   push,
   ref,
   remove,
+  runTransaction,
   set,
   update,
   type Database,
@@ -25,6 +26,7 @@ import { ensureAnonymousUser, getRealtimeDb } from './firebase';
 
 export const MAX_PLAYERS = 20;
 const INTENT_TIMEOUT_MS = 10_000;
+const HOST_TAKEOVER_GRACE_MS = 2_500;
 const PLAYER_NAME_KEY = 'wia-player-name';
 const PLAYER_AVATAR_KEY = 'wia-player-avatar';
 
@@ -152,6 +154,8 @@ export class WiaFirebaseStore {
   private sessionToken = 0;
   private wiaTimer: number | null = null;
   private phaseTimer: number | null = null;
+  private takeoverTimer: number | null = null;
+  private promoting = false;
   private processedIntentIds = new Set<string>();
   private cleanupLifecycle: (() => void) | null = null;
 
@@ -461,28 +465,184 @@ export class WiaFirebaseStore {
       const previous = this.presenceMap;
       this.presenceMap = next;
 
-      if (isHost && this.engine) {
+      if (this.snapshot.isHost && this.engine) {
         this.reconcilePresenceWithEngine(previous, next);
       } else if (this.snapshot.connected) {
-        this.update({
-          networkNote: next[this.hostId]
-            ? 'Connected over HTTPS relay.'
-            : 'Waiting for the room creator to come back online…',
-        });
+        if (!this.hostId || !next[this.hostId]) {
+          this.update({ networkNote: 'Host disconnected — transferring host automatically…' });
+          this.scheduleHostFailover(db, roomCode, token);
+        } else {
+          this.clearTakeoverTimer();
+          this.update({ networkNote: 'Connected over HTTPS relay.' });
+        }
       }
     });
 
     const unsubMetaHost = onValue(ref(db, this.roomPath(roomCode, 'meta/hostId')), snap => {
       if (token !== this.sessionToken) return;
-      if (!snap.exists() && !isHost) {
-        this.update({
-          networkNote: 'The room creator closed the room.',
-          notice: 'The host ended this room.',
-        });
+      if (!snap.exists()) {
+        if (!this.snapshot.isHost) {
+          this.update({
+            networkNote: 'The room creator closed the room.',
+            notice: 'The host ended this room.',
+          });
+        }
+        return;
+      }
+      const nextHostId = String(snap.val() ?? '');
+      this.hostId = nextHostId;
+      const amHost = Boolean(nextHostId && nextHostId === userId);
+      this.update({ hostId: nextHostId, isHost: amHost });
+
+      if (amHost) {
+        this.clearTakeoverTimer();
+        if (!this.engine) {
+          void this.becomeHost(db, roomCode, token);
+        }
+      } else {
+        this.detachHostListeners();
+        this.engine = null;
+        if (!nextHostId || !this.presenceMap[nextHostId]) {
+          this.scheduleHostFailover(db, roomCode, token);
+        } else {
+          this.clearTakeoverTimer();
+        }
       }
     });
 
     this.unsubscribers.push(unsubConn, unsubPublic, unsubHand, unsubPresence, unsubMetaHost);
+  }
+
+  private clearTakeoverTimer(): void {
+    if (this.takeoverTimer !== null) {
+      window.clearTimeout(this.takeoverTimer);
+      this.takeoverTimer = null;
+    }
+  }
+
+  private scheduleHostFailover(db: Database, roomCode: string, token: number): void {
+    if (this.promoting || this.snapshot.isHost || this.takeoverTimer !== null) return;
+    this.takeoverTimer = window.setTimeout(() => {
+      this.takeoverTimer = null;
+      if (token !== this.sessionToken || !this.snapshot.connected) return;
+      if (this.hostId && this.presenceMap[this.hostId]) return;
+
+      const candidates = Object.entries(this.presenceMap)
+        .sort((a, b) => (a[1]?.joinedAt ?? 0) - (b[1]?.joinedAt ?? 0) || a[0].localeCompare(b[0]));
+      const electedId = candidates[0]?.[0];
+      if (electedId !== this.userId) return;
+
+      void this.attemptClaimHost(db, roomCode, token);
+    }, HOST_TAKEOVER_GRACE_MS);
+  }
+
+  private async attemptClaimHost(db: Database, roomCode: string, token: number): Promise<void> {
+    if (this.promoting || token !== this.sessionToken) return;
+    this.promoting = true;
+    try {
+      const hostRef = ref(db, this.roomPath(roomCode, 'meta/hostId'));
+      const tx = await runTransaction(hostRef, current => {
+        if (!current || !this.presenceMap[String(current)]) return this.userId;
+        return undefined;
+      });
+      if (token !== this.sessionToken || !tx.committed || tx.snapshot.val() !== this.userId) return;
+      this.hostId = this.userId;
+      this.update({ isHost: true, hostId: this.userId });
+      await this.becomeHost(db, roomCode, token);
+    } catch {
+      // Another player may have claimed host first.
+    } finally {
+      this.promoting = false;
+    }
+  }
+
+  private async becomeHost(db: Database, roomCode: string, token: number): Promise<void> {
+    if (token !== this.sessionToken) return;
+    const hostStateSnap = await get(ref(db, this.roomPath(roomCode, 'hostState')));
+    if (token !== this.sessionToken || !hostStateSnap.exists()) return;
+
+    const saved = hostStateSnap.val() as PersistedEngineState;
+    const onlineIds = new Set(Object.keys(this.presenceMap));
+    onlineIds.add(this.userId);
+    const engine = GameEngine.restore(saved, onlineIds);
+    engine.promoteHost(this.userId);
+
+    const newPlayers: string[] = [];
+    for (const [id, profile] of Object.entries(this.presenceMap)) {
+      if (profile?.name && !engine.hasPlayer(id)) {
+        engine.addPlayer(id, profile.name, true, profile.avatar);
+        newPlayers.push(id);
+      }
+    }
+
+    this.engine = engine;
+    this.attachHostListeners(db, roomCode, token);
+    this.update({
+      isHost: true,
+      hostId: this.userId,
+      networkNote: 'Connected over HTTPS relay.',
+    });
+
+    const expired = engine.resolveWiaTimeout();
+    const varExpired = engine.resolveVarTimeout();
+    const nouExpired = engine.resolveNoUTimeout();
+    const jumpExpired = engine.resolveJumpInTimeout();
+    const changed = [
+      ...new Set([
+        ...newPlayers,
+        ...expired.changedHands,
+        ...varExpired.changedHands,
+        ...nouExpired.changedHands,
+        ...jumpExpired.changedHands,
+      ]),
+    ];
+    await this.publish(changed);
+    this.scheduleWiaTimer(Boolean(engine.publicState().wia));
+    this.schedulePhaseTimer();
+  }
+
+  async transferHost(targetId: string): Promise<ActionResult> {
+    if (!this.db || !this.activeRoomCode || !this.snapshot.isHost || !this.engine) {
+      return { ok: false, error: 'Only the current room host can transfer host.' };
+    }
+    if (!targetId || targetId === this.userId || !this.presenceMap[targetId]) {
+      return { ok: false, error: 'Choose another connected player to become host.' };
+    }
+
+    const db = this.db;
+    const roomCode = this.activeRoomCode;
+    const prevEngine = this.engine;
+    const mutation = prevEngine.applyIntent(this.userId, { type: 'TRANSFER_HOST', targetId });
+    if (!mutation.result.ok) {
+      if (mutation.result.error) this.setNotice(mutation.result.error);
+      return mutation.result;
+    }
+
+    try {
+      // Save updated public & hostState FIRST while we are still authorized as host,
+      // then switch meta/hostId so the new host takes over seamlessly.
+      const updates: Record<string, unknown> = {
+        [this.roomPath(roomCode, 'public')]: cleanJson(prevEngine.publicState()),
+        [this.roomPath(roomCode, 'hostState')]: cleanJson(prevEngine.exportState()),
+        [this.roomPath(roomCode, 'meta/updatedAt')]: Date.now(),
+      };
+      await update(ref(db), updates);
+      await set(ref(db, this.roomPath(roomCode, 'meta/hostId')), targetId);
+      this.hostId = targetId;
+      this.detachHostListeners();
+      this.engine = null;
+      this.update({
+        isHost: false,
+        hostId: targetId,
+        game: prevEngine.publicState(),
+        notice: '',
+      });
+      return { ok: true };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Could not transfer host.';
+      this.setNotice(msg);
+      return { ok: false, error: msg };
+    }
   }
 
   private attachHostListeners(db: Database, roomCode: string, token: number): void {
@@ -743,8 +903,12 @@ export class WiaFirebaseStore {
     const prevUserId = this.userId;
     const wasHost = this.snapshot.isHost;
     const prevEngine = this.engine;
+    const others = Object.entries(this.presenceMap)
+      .filter(([id]) => id !== prevUserId)
+      .sort((a, b) => (a[1]?.joinedAt ?? 0) - (b[1]?.joinedAt ?? 0) || a[0].localeCompare(b[0]));
 
     this.sessionToken += 1;
+    this.clearTakeoverTimer();
     this.detachHostListeners();
     this.cleanupLifecycle?.();
     this.cleanupLifecycle = null;
@@ -755,18 +919,33 @@ export class WiaFirebaseStore {
     if (prevDb && prevRoom && prevUserId && clearNotice) {
       try {
         if (wasHost) {
-          const cleanup: Record<string, unknown> = {
-            [this.roomPath(prevRoom, `presence/${prevUserId}`)]: null,
-            [this.roomPath(prevRoom, 'public')]: null,
-            [this.roomPath(prevRoom, 'hostState')]: null,
-            [this.roomPath(prevRoom, 'meta/updatedAt')]: null,
-          };
-          const knownIds = prevEngine ? Object.keys(prevEngine.exportState().hands) : [prevUserId];
-          for (const pid of new Set(knownIds)) {
-            cleanup[this.roomPath(prevRoom, `hands/${pid}`)] = null;
+          if (others.length > 0) {
+            const nextHostId = others[0][0];
+            if (prevEngine) {
+              prevEngine.setConnected(prevUserId, false);
+              prevEngine.promoteHost(nextHostId);
+              await update(ref(prevDb), {
+                [this.roomPath(prevRoom, 'public')]: cleanJson(prevEngine.publicState()),
+                [this.roomPath(prevRoom, 'hostState')]: cleanJson(prevEngine.exportState()),
+                [this.roomPath(prevRoom, 'meta/updatedAt')]: Date.now(),
+              });
+            }
+            await set(ref(prevDb, this.roomPath(prevRoom, 'meta/hostId')), nextHostId);
+            await remove(ref(prevDb, this.roomPath(prevRoom, `presence/${prevUserId}`)));
+          } else {
+            const cleanup: Record<string, unknown> = {
+              [this.roomPath(prevRoom, `presence/${prevUserId}`)]: null,
+              [this.roomPath(prevRoom, 'public')]: null,
+              [this.roomPath(prevRoom, 'hostState')]: null,
+              [this.roomPath(prevRoom, 'meta/updatedAt')]: null,
+            };
+            const knownIds = prevEngine ? Object.keys(prevEngine.exportState().hands) : [prevUserId];
+            for (const pid of new Set(knownIds)) {
+              cleanup[this.roomPath(prevRoom, `hands/${pid}`)] = null;
+            }
+            await update(ref(prevDb), cleanup);
+            await remove(ref(prevDb, this.roomPath(prevRoom, 'meta/hostId')));
           }
-          await update(ref(prevDb), cleanup);
-          await remove(ref(prevDb, this.roomPath(prevRoom, 'meta/hostId')));
         } else {
           await remove(ref(prevDb, this.roomPath(prevRoom, `presence/${prevUserId}`)));
         }
@@ -781,6 +960,7 @@ export class WiaFirebaseStore {
     this.hostId = '';
     this.presenceMap = {};
     this.processedIntentIds.clear();
+    this.promoting = false;
     this.update({
       ...initialSnapshot,
       notice: clearNotice ? '' : this.snapshot.notice,
