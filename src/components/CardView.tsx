@@ -1,4 +1,5 @@
 import type { Card } from '../types';
+import { translations, type Lang } from '../lib/i18n';
 
 type Props = {
   card: Card;
@@ -7,6 +8,7 @@ type Props = {
   small?: boolean;
   selected?: boolean;
   label?: string;
+  lang?: Lang;
 };
 
 const faceLabel: Record<Card['face'], string> = {
@@ -50,9 +52,11 @@ function NoUArrows({ small = false }: { small?: boolean }) {
   );
 }
 
-export function CardView({ card, onClick, disabled = false, small = false, selected = false, label }: Props) {
+export function CardView({ card, onClick, disabled = false, small = false, selected = false, label, lang = 'en' }: Props) {
   const utility = !/^[0-9]$/.test(card.face);
   const isNoU = card.face === 'reverse';
+  const t = translations[lang];
+  const aria = `${t.cardFaces[card.face] ?? faceName[card.face]} ${t.cardColors[card.color] ?? card.color}`;
   const content = (
     <>
       <span className="card-corner card-corner-top">{isNoU ? '⇄' : faceLabel[card.face]}</span>
@@ -83,13 +87,13 @@ export function CardView({ card, onClick, disabled = false, small = false, selec
         className={className}
         onClick={onClick}
         disabled={disabled}
-        aria-label={`${faceName[card.face]} ${card.color} card`}
+        aria-label={aria}
       >
         {content}
       </button>
     );
   }
-  return <div className={className} aria-label={`${faceName[card.face]} ${card.color} card`}>{content}</div>;
+  return <div className={className} aria-label={aria}>{content}</div>;
 }
 
 export function CardBack({ small = false }: { small?: boolean }) {

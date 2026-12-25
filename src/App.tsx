@@ -8,6 +8,13 @@ import {
 import { CardBack, CardView } from './components/CardView';
 import { DEFAULT_BACKGROUND, DEFAULT_SETTINGS } from './game/engine';
 import {
+  readSavedLang,
+  translations,
+  writeSavedLang,
+  type Lang,
+  type Translation,
+} from './lib/i18n';
+import {
   extractRoomId,
   gameStore,
   getDisplayRoomCode,
@@ -256,16 +263,35 @@ function PlayerAvatar({
   );
 }
 
+function LanguageSwitch({
+  lang,
+  onChange,
+  title,
+}: {
+  lang: Lang;
+  onChange: (next: Lang) => void;
+  title: string;
+}) {
+  return (
+    <div className="lang-switch" role="group" aria-label={title} title={title}>
+      <button type="button" className={lang === 'en' ? 'active' : ''} onClick={() => onChange('en')}>EN</button>
+      <button type="button" className={lang === 'vi' ? 'active' : ''} onClick={() => onChange('vi')}>VI</button>
+    </div>
+  );
+}
+
 function AvatarEditor({
   name,
   value,
   onApply,
   onClose,
+  t,
 }: {
   name: string;
   value: string;
   onApply: (next: string) => void;
   onClose: () => void;
+  t: Translation;
 }) {
   const [draft, setDraft] = useState(value);
   const [loadingFile, setLoadingFile] = useState(false);
@@ -289,7 +315,7 @@ function AvatarEditor({
       const dataUrl = await compressAvatarFile(file);
       setDraft(dataUrl);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load that image.');
+      setError(err instanceof Error ? err.message : t.errAvatarLoad);
     } finally {
       setLoadingFile(false);
     }
@@ -298,7 +324,7 @@ function AvatarEditor({
   function apply() {
     const trimmed = draft.trim();
     if (!isValidAvatarInput(trimmed)) {
-      setError('Enter a valid http:// or https:// image URL, or browse a local file.');
+      setError(t.errAvatarUrlOrFile);
       return;
     }
     onApply(trimmed);
@@ -309,20 +335,20 @@ function AvatarEditor({
     <div className="modal-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
       <section className="modal-card avatar-modal" role="dialog" aria-modal="true" aria-labelledby="avatar-modal-title">
         <div className="modal-heading">
-          <div><span className="eyebrow">PLAYER PROFILE</span><h2 id="avatar-modal-title">Choose your avatar</h2></div>
-          <button className="icon-button" onClick={onClose} aria-label="Close"><X size={18} /></button>
+          <div><span className="eyebrow">{t.playerProfile}</span><h2 id="avatar-modal-title">{t.chooseAvatar}</h2></div>
+          <button className="icon-button" onClick={onClose} aria-label={t.cancel}><X size={18} /></button>
         </div>
 
         <div className="avatar-modal-preview">
           <PlayerAvatar name={name || 'Player'} avatar={draft && !previewFailed ? draft : undefined} index={0} className="avatar-preview-lg" />
           <div>
             <strong>{name || 'Player'}</strong>
-            <span>Shown on the table, lobby, and player list.</span>
+            <span>{t.avatarShown}</span>
           </div>
         </div>
 
         <div className="image-url-field">
-          <label className="field-label" htmlFor="avatar-url-input">IMAGE LINK OR LOCAL FILE</label>
+          <label className="field-label" htmlFor="avatar-url-input">{t.imageLinkOrFile}</label>
           <input
             id="avatar-url-input"
             type="url"
@@ -345,7 +371,7 @@ function AvatarEditor({
               disabled={loadingFile}
             >
               {loadingFile ? <LoaderCircle className="spin" size={15} /> : <Upload size={15} />}
-              {loadingFile ? 'Optimizing…' : 'Browse local file'}
+              {loadingFile ? t.optimizing : t.browseLocal}
             </button>
             {draft && (
               <button
@@ -353,7 +379,7 @@ function AvatarEditor({
                 className="text-button"
                 onClick={() => { setDraft(''); setError(''); setPreviewFailed(false); }}
               >
-                Remove avatar
+                {t.removeAvatar}
               </button>
             )}
           </div>
@@ -367,15 +393,15 @@ function AvatarEditor({
             />
           )}
           {previewFailed && (
-            <p className="inline-error"><AlertCircle size={15} />That link could not load an image. Try a direct image URL or browse a local file.</p>
+            <p className="inline-error"><AlertCircle size={15} />{t.errAvatarLoad}</p>
           )}
-          <p className="field-hint">Local images are cropped to a square and compressed automatically.</p>
+          <p className="field-hint">{t.localAvatarHint}</p>
         </div>
 
         {error && <p className="inline-error"><AlertCircle size={15} />{error}</p>}
         <div className="modal-actions">
-          <button className="button-secondary" onClick={onClose}>Cancel</button>
-          <button className="button-primary" onClick={apply}>Save avatar <Check size={16} /></button>
+          <button className="button-secondary" onClick={onClose}>{t.cancel}</button>
+          <button className="button-primary" onClick={apply}>{t.saveAvatar} <Check size={16} /></button>
         </div>
       </section>
     </div>
@@ -434,57 +460,59 @@ function getDrawStepMs(cardCount: number): number {
   return Math.max(500, 1_500 - Math.max(0, cardCount - 1) * 100);
 }
 
-function drawButtonLabel(mode: DrawMode, pendingDraw: number): string {
-  if (pendingDraw > 0) return `Draw +${pendingDraw}`;
-  if (mode === 'match-color') return 'Draw to match';
-  if (mode === 'until-playable') return 'Draw playable';
-  return 'Draw 1';
+function drawButtonLabel(mode: DrawMode, pendingDraw: number, t: Translation): string {
+  if (pendingDraw > 0) return t.drawPlus(pendingDraw);
+  if (mode === 'match-color') return t.drawToMatch;
+  if (mode === 'until-playable') return t.drawPlayable;
+  return t.draw1Btn;
 }
 
 function RuleFields({
   settings,
   disabled,
   onChange,
+  t,
 }: {
   settings: GameSettings;
   disabled: boolean;
   onChange: (settings: GameSettings) => void;
+  t: Translation;
 }) {
   const change = <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => onChange({ ...settings, [key]: value });
   return (
     <div className="rule-fields">
-      <label className="field-label" htmlFor="stacking-rule">DRAW CARD STACKING</label>
+      <label className="field-label" htmlFor="stacking-rule">{t.stacking}</label>
       <select id="stacking-rule" value={settings.stacking} disabled={disabled} onChange={event => change('stacking', event.target.value as StackingRule)}>
-        <option value="same-number-or-color">Same number or same color</option>
-        <option value="none">No stacking</option>
-        <option value="unrestricted">No restriction</option>
+        <option value="same-number-or-color">{t.stackingSameLong}</option>
+        <option value="none">{t.stackingNone}</option>
+        <option value="unrestricted">{t.stackingUnrestricted}</option>
       </select>
-      <p className="field-hint">“No restriction” lets +2 and +4 stack on any +2 / +4.</p>
+      <p className="field-hint">{t.stackingHint}</p>
 
-      <label className="field-label" htmlFor="last-card-rule">FINAL CARD MUST BE</label>
+      <label className="field-label" htmlFor="last-card-rule">{t.finalCardLabel}</label>
       <select id="last-card-rule" value={settings.lastCard} disabled={disabled} onChange={event => change('lastCard', event.target.value as LastCardRule)}>
-        <option value="number">Number card only</option>
-        <option value="utility">Utility card only</option>
-        <option value="any">Any card</option>
+        <option value="number">{t.finalNumberLong}</option>
+        <option value="utility">{t.finalUtilityLong}</option>
+        <option value="any">{t.finalAny}</option>
       </select>
-      <p className="field-hint">Utility means every non-number card, including Wild and +4.</p>
+      <p className="field-hint">{t.finalHint}</p>
 
-      <label className="field-label" htmlFor="draw-mode-rule">DRAW RULE</label>
+      <label className="field-label" htmlFor="draw-mode-rule">{t.drawRule}</label>
       <select id="draw-mode-rule" value={settings.drawMode} disabled={disabled} onChange={event => change('drawMode', event.target.value as DrawMode)}>
-        <option value="draw-1">Draw 1</option>
-        <option value="match-color">Draw until match color</option>
-        <option value="until-playable">Draw until playable card</option>
+        <option value="draw-1">{t.draw1}</option>
+        <option value="match-color">{t.drawMatchColorLong}</option>
+        <option value="until-playable">{t.drawPlayableLong}</option>
       </select>
-      <p className="field-hint">Wild / +4 (no color) count as eligible. Colored utility cards must still match color.</p>
+      <p className="field-hint">{t.drawHint}</p>
 
-      <label className="field-label" htmlFor="handswap-rule">HANDSWAP</label>
+      <label className="field-label" htmlFor="handswap-rule">{t.handswap}</label>
       <select id="handswap-rule" value={settings.handSwap ?? 'off'} disabled={disabled} onChange={event => change('handSwap', event.target.value as HandSwapRule)}>
-        <option value="off">Off</option>
-        <option value="only-7">Only 7 (swap with chosen player)</option>
-        <option value="only-0">Only 0 (rotate hands)</option>
-        <option value="both">Both 7 &amp; 0</option>
+        <option value="off">{t.handswapOff}</option>
+        <option value="only-7">{t.handswap7Long}</option>
+        <option value="only-0">{t.handswap0Long}</option>
+        <option value="both">{t.handswapBoth}</option>
       </select>
-      <p className="field-hint">7 lets you swap with anyone; 0 rotates every hand in the current direction.</p>
+      <p className="field-hint">{t.handswapHint}</p>
 
       <div className="toggle-rule-list">
         <label className="toggle-rule-row">
@@ -494,7 +522,7 @@ function RuleFields({
             disabled={disabled}
             onChange={event => change('jumpIn', event.target.checked)}
           />
-          <span><strong>Jump In</strong> — drop an identical color + number out of turn</span>
+          <span><strong>{t.jumpIn}</strong> — {t.jumpInDesc}</span>
         </label>
         <label className="toggle-rule-row">
           <input
@@ -503,7 +531,7 @@ function RuleFields({
             disabled={disabled}
             onChange={event => change('varRule', event.target.checked)}
           />
-          <span><strong>VAR</strong> — challenge a +2 / +4 play (+2 penalty if wrong)</span>
+          <span><strong>{t.varLabel}</strong> — {t.varDesc}</span>
         </label>
         <label className="toggle-rule-row">
           <input
@@ -512,18 +540,18 @@ function RuleFields({
             disabled={disabled}
             onChange={event => change('restockDraw', event.target.checked)}
           />
-          <span><strong>Continue drawing on restock</strong> — auto-restock mid-draw instead of stopping when pile empties</span>
+          <span><strong>{t.restock}</strong> — {t.restockDesc}</span>
         </label>
       </div>
 
-      <label className="field-label" htmlFor="wia-time">WIA REACTION WINDOW</label>
+      <label className="field-label" htmlFor="wia-time">{t.wiaWindowLabel}</label>
       <select id="wia-time" value={settings.wiaSeconds} disabled={disabled} onChange={event => change('wiaSeconds', Number(event.target.value) as GameSettings['wiaSeconds'])}>
-        <option value={2}>2 seconds</option>
-        <option value={3}>3 seconds</option>
-        <option value={4}>4 seconds</option>
-        <option value={5}>5 seconds</option>
+        <option value={2}>{t.seconds(2)}</option>
+        <option value={3}>{t.seconds(3)}</option>
+        <option value={4}>{t.seconds(4)}</option>
+        <option value={5}>{t.seconds(5)}</option>
       </select>
-      <p className="field-hint">The one-card player must call Wia before someone catches them.</p>
+      <p className="field-hint">{t.wiaHint}</p>
     </div>
   );
 }
@@ -532,10 +560,12 @@ function BackgroundEditor({
   value,
   onApply,
   onClose,
+  t,
 }: {
   value: RoomBackground;
   onApply: (next: RoomBackground) => void;
   onClose: () => void;
+  t: Translation;
 }) {
   const [type, setType] = useState<RoomBackground['type']>(value.type);
   const [color, setColor] = useState(value.type === 'color' ? value.value : '#172c45');
@@ -561,7 +591,7 @@ function BackgroundEditor({
       setImageUrl(dataUrl);
       setPreviewFailed(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load that image file.');
+      setError(err instanceof Error ? err.message : t.errImageLoad);
     } finally {
       setLoadingFile(false);
     }
@@ -571,7 +601,7 @@ function BackgroundEditor({
     if (type === 'image') {
       const trimmed = imageUrl.trim();
       if (!isValidImageBackground(trimmed)) {
-        setError('Enter a valid http:// or https:// image URL, or browse a local image file.');
+        setError(t.errImageUrlOrFile);
         return;
       }
       onApply({ type, value: trimmed });
@@ -588,13 +618,13 @@ function BackgroundEditor({
     <div className="modal-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
       <section className="modal-card theme-modal" role="dialog" aria-modal="true" aria-labelledby="theme-title">
         <div className="modal-heading">
-          <div><span className="eyebrow">ROOM CUSTOMIZATION</span><h2 id="theme-title">Set the scene</h2></div>
-          <button className="icon-button" onClick={onClose} aria-label="Close"><X size={18} /></button>
+          <div><span className="eyebrow">{t.roomCustomization}</span><h2 id="theme-title">{t.setTheScene}</h2></div>
+          <button className="icon-button" onClick={onClose} aria-label={t.cancel}><X size={18} /></button>
         </div>
         <div className="theme-tabs">
-          <button className={type === 'gradient' ? 'active' : ''} onClick={() => setType('gradient')}><Sparkles size={15} /> Gradient</button>
-          <button className={type === 'color' ? 'active' : ''} onClick={() => setType('color')}><Palette size={15} /> Solid color</button>
-          <button className={type === 'image' ? 'active' : ''} onClick={() => setType('image')}><Images size={15} /> Image</button>
+          <button className={type === 'gradient' ? 'active' : ''} onClick={() => setType('gradient')}><Sparkles size={15} /> {t.gradient}</button>
+          <button className={type === 'color' ? 'active' : ''} onClick={() => setType('color')}><Palette size={15} /> {t.solidColor}</button>
+          <button className={type === 'image' ? 'active' : ''} onClick={() => setType('image')}><Images size={15} /> {t.image}</button>
         </div>
         {type === 'gradient' && (
           <div className="gradient-choices">
@@ -605,20 +635,20 @@ function BackgroundEditor({
               ['Warm dusk', 'linear-gradient(135deg, #372033 0%, #80454d 55%, #d08b61 100%)'],
             ].map(([name, css]) => (
               <button key={name} className={`gradient-choice ${gradient === css ? 'selected' : ''}`} style={{ backgroundImage: css }} onClick={() => setGradient(css)}>
-                <span>{name}</span>{gradient === css && <Check size={16} />}
+                <span>{t.gradients[name] ?? name}</span>{gradient === css && <Check size={16} />}
               </button>
             ))}
           </div>
         )}
         {type === 'color' && (
           <div className="color-picker-row">
-            <input type="color" value={color} onChange={event => setColor(event.target.value)} aria-label="Choose room color" />
-            <div><strong>{color.toUpperCase()}</strong><span>Pick any solid room color.</span></div>
+            <input type="color" value={color} onChange={event => setColor(event.target.value)} aria-label={t.pickSolidColor} />
+            <div><strong>{color.toUpperCase()}</strong><span>{t.pickSolidColor}</span></div>
           </div>
         )}
         {type === 'image' && (
           <div className="image-url-field">
-            <label className="field-label" htmlFor="room-image-url">IMAGE LINK OR LOCAL FILE</label>
+            <label className="field-label" htmlFor="room-image-url">{t.imageLinkOrFile}</label>
             <input
               id="room-image-url"
               type="url"
@@ -641,7 +671,7 @@ function BackgroundEditor({
                 disabled={loadingFile}
               >
                 {loadingFile ? <LoaderCircle className="spin" size={15} /> : <Upload size={15} />}
-                {loadingFile ? 'Optimizing…' : 'Browse local file'}
+                {loadingFile ? t.optimizing : t.browseLocal}
               </button>
               {imageUrl && (
                 <button
@@ -649,7 +679,7 @@ function BackgroundEditor({
                   className="text-button"
                   onClick={() => { setImageUrl(''); setPreviewFailed(false); setError(''); }}
                 >
-                  Clear
+                  {t.clear}
                 </button>
               )}
             </div>
@@ -661,17 +691,17 @@ function BackgroundEditor({
                   referrerPolicy="no-referrer"
                   onError={() => setPreviewFailed(true)}
                 />
-                {isDataUrl && <span className="bg-preview-tag">Local image ready (shared with room)</span>}
+                {isDataUrl && <span className="bg-preview-tag">{t.localBgReady}</span>}
               </div>
             )}
             {previewFailed && (
-              <p className="inline-error"><AlertCircle size={15} />That link could not load an image. Use a direct image URL (ending in .jpg/.png/.webp) or browse a local file.</p>
+              <p className="inline-error"><AlertCircle size={15} />{t.errImageLoad}</p>
             )}
-            <p className="field-hint">Local images are resized automatically so everyone in the room sees them.</p>
+            <p className="field-hint">{t.localBgHint}</p>
           </div>
         )}
         {error && <p className="inline-error"><AlertCircle size={15} />{error}</p>}
-        <div className="modal-actions"><button className="button-secondary" onClick={onClose}>Cancel</button><button className="button-primary" onClick={apply}>Apply background <ArrowRight size={16} /></button></div>
+        <div className="modal-actions"><button className="button-secondary" onClick={onClose}>{t.cancel}</button><button className="button-primary" onClick={apply}>{t.applyBg} <ArrowRight size={16} /></button></div>
       </section>
     </div>
   );
@@ -679,6 +709,15 @@ function BackgroundEditor({
 
 export default function App() {
   const net = useGameStore();
+  const [lang, setLang] = useState<Lang>(() => readSavedLang());
+  const t = translations[lang];
+  const changeLang = (next: Lang) => {
+    setLang(next);
+    writeSavedLang(next);
+  };
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
   const [page, setPage] = useState<'home' | 'room'>('home');
   const [name, setName] = useState(() => readSavedPlayerName());
   const [avatar, setAvatar] = useState(() => readSavedAvatar());
@@ -741,9 +780,9 @@ export default function App() {
 
   async function create() {
     setHomeError('');
-    if (!name.trim()) { setHomeError('Choose a nickname first.'); return; }
+    if (!name.trim()) { setHomeError(t.errNickname); return; }
     if (backgroundType === 'image' && !isValidImageBackground(backgroundUrl)) {
-      setHomeError('Enter a valid image link, browse a local image, or choose a gradient / color.');
+      setHomeError(t.errImageBg);
       return;
     }
     setBusy(true);
@@ -762,7 +801,7 @@ export default function App() {
       window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${roomId}`);
       setPage('room');
     } catch (error) {
-      setHomeError(error instanceof Error ? error.message : 'Could not create the room.');
+      setHomeError(error instanceof Error ? error.message : t.errCreateRoom);
     } finally {
       setBusy(false);
     }
@@ -770,15 +809,15 @@ export default function App() {
 
   async function join() {
     setHomeError('');
-    if (!name.trim()) { setHomeError('Choose a nickname first.'); return; }
-    if (!joinValue.trim()) { setHomeError('Paste the room code or invite link.'); return; }
+    if (!name.trim()) { setHomeError(t.errNickname); return; }
+    if (!joinValue.trim()) { setHomeError(t.errJoinEmpty); return; }
     setBusy(true);
     try {
       await gameStore.joinRoom(joinValue, name, avatar);
       window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${extractRoomId(joinValue)}`);
       setPage('room');
     } catch (error) {
-      setHomeError(error instanceof Error ? error.message : 'Could not join the room.');
+      setHomeError(error instanceof Error ? error.message : t.errJoinRoom);
     } finally {
       setBusy(false);
     }
@@ -786,7 +825,7 @@ export default function App() {
 
   async function resume() {
     setHomeError('');
-    if (!joinValue.trim()) { setHomeError('Paste the room code or invite link.'); return; }
+    if (!joinValue.trim()) { setHomeError(t.errJoinEmpty); return; }
     setBusy(true);
     try {
       const roomId = await gameStore.resumeHostRoom(joinValue);
@@ -794,7 +833,7 @@ export default function App() {
       setCanResumeHost(false);
       setPage('room');
     } catch (error) {
-      setHomeError(error instanceof Error ? error.message : 'Could not resume the hosted room.');
+      setHomeError(error instanceof Error ? error.message : t.errResumeRoom);
     } finally {
       setBusy(false);
     }
@@ -822,6 +861,8 @@ export default function App() {
           setAvatar(next);
           writeSavedAvatar(next);
         }}
+        lang={lang}
+        onChangeLang={changeLang}
       />
     );
   }
@@ -832,66 +873,71 @@ export default function App() {
       <div className="home-noise" />
       <header className="home-header">
         <a className="brand-lockup" href="#top" onClick={event => event.preventDefault()}><span className="brand-mark">W</span><span>wia<span className="brand-period">.</span></span></a>
-        <div className="home-header-badges"><span><ShieldCheck size={14} /> No login</span><span><Wifi size={14} /> Any network</span><span><Users size={14} /> Up to 20</span></div>
+        <div className="home-header-badges">
+          <span><ShieldCheck size={14} /> {t.noLogin}</span>
+          <span><Wifi size={14} /> {t.anyNetwork}</span>
+          <span><Users size={14} /> {t.upTo20}</span>
+          <LanguageSwitch lang={lang} onChange={changeLang} title={t.langToggleTitle} />
+        </div>
       </header>
       <div className="home-content" id="top">
         <section className="home-hero">
-          <div className="hero-kicker"><span className="live-dot" /> YOUR TABLE. YOUR RULES.</div>
-          <h1>One more card.<br /><span>One last “Wia”.</span></h1>
-          <p>A casual card night, right in the browser. Create a room, invite the group, and play together without accounts or downloads.</p>
+          <div className="hero-kicker"><span className="live-dot" /> {t.heroKicker}</div>
+          <h1>{t.heroTitle1}<br /><span>{t.heroTitle2}</span></h1>
+          <p>{t.heroDesc}</p>
           <div className="hero-card-fan" aria-hidden="true">
-            <div className="fan-card fan-card-blue">7</div><div className="fan-card fan-card-yellow">↻</div><div className="fan-card fan-card-red">+2</div><div className="fan-card fan-card-green">3</div>
+            <div className="fan-card fan-card-blue">7</div><div className="fan-card fan-card-yellow">⇄</div><div className="fan-card fan-card-red">+2</div><div className="fan-card fan-card-green">3</div>
           </div>
         </section>
 
         <section className="home-panel">
-          <div className="home-panel-head"><span className="eyebrow">GET TO THE TABLE</span><span className="no-account"><CheckCircle2 size={13} /> No account needed</span></div>
-          <label className="field-label" htmlFor="player-name">YOUR NICKNAME &amp; AVATAR</label>
+          <div className="home-panel-head"><span className="eyebrow">{t.getToTable}</span><span className="no-account"><CheckCircle2 size={13} /> {t.noAccount}</span></div>
+          <label className="field-label" htmlFor="player-name">{t.nicknameAndAvatar}</label>
           <div className="home-identity-row">
             <button
               type="button"
               className="avatar-trigger-btn"
               onClick={() => setAvatarOpen(true)}
-              title="Set your avatar (local file or image link)"
-              aria-label="Set your avatar"
+              title={t.setAvatarTitle}
+              aria-label={t.setAvatarTitle}
             >
               <PlayerAvatar name={name || 'P'} avatar={avatar || undefined} index={0} />
               <span className="avatar-edit-dot" aria-hidden="true"><Images size={10} /></span>
             </button>
-            <input id="player-name" className="large-input" maxLength={18} placeholder="What should we call you?" value={name} onChange={event => setName(event.target.value)} />
+            <input id="player-name" className="large-input" maxLength={18} placeholder={t.nicknamePlaceholder} value={name} onChange={event => setName(event.target.value)} />
           </div>
           {!showJoin ? (
             <>
-              <div className="panel-divider"><span>NEW ROOM SETTINGS</span></div>
+              <div className="panel-divider"><span>{t.newRoomSettings}</span></div>
               <div className="compact-rule-grid">
-                <div><label className="field-label" htmlFor="home-stacking">STACKING</label><select id="home-stacking" value={stacking} onChange={event => setStacking(event.target.value as StackingRule)}><option value="same-number-or-color">Same number / color</option><option value="none">No stacking</option><option value="unrestricted">No restriction</option></select></div>
-                <div><label className="field-label" htmlFor="home-last-card">FINAL CARD</label><select id="home-last-card" value={lastCard} onChange={event => setLastCard(event.target.value as LastCardRule)}><option value="number">Number only</option><option value="utility">Utility only</option><option value="any">Any card</option></select></div>
-                <div><label className="field-label" htmlFor="home-draw-mode">DRAW RULE</label><select id="home-draw-mode" value={drawMode} onChange={event => setDrawMode(event.target.value as DrawMode)}><option value="draw-1">Draw 1</option><option value="match-color">Until match color</option><option value="until-playable">Until playable</option></select></div>
-                <div><label className="field-label" htmlFor="home-handswap">HANDSWAP</label><select id="home-handswap" value={handSwap} onChange={event => setHandSwap(event.target.value as HandSwapRule)}><option value="off">Off</option><option value="only-7">Only 7</option><option value="only-0">Only 0</option><option value="both">Both 7 &amp; 0</option></select></div>
-                <div className="rule-span-full"><label className="field-label" htmlFor="home-wia">WIA TIMER</label><select id="home-wia" value={wiaSeconds} onChange={event => setWiaSeconds(Number(event.target.value) as GameSettings['wiaSeconds'])}><option value={2}>2 seconds</option><option value={3}>3 seconds</option><option value={4}>4 seconds</option><option value={5}>5 seconds</option></select></div>
+                <div><label className="field-label" htmlFor="home-stacking">{t.stacking}</label><select id="home-stacking" value={stacking} onChange={event => setStacking(event.target.value as StackingRule)}><option value="same-number-or-color">{t.stackingSame}</option><option value="none">{t.stackingNone}</option><option value="unrestricted">{t.stackingUnrestricted}</option></select></div>
+                <div><label className="field-label" htmlFor="home-last-card">{t.finalCard}</label><select id="home-last-card" value={lastCard} onChange={event => setLastCard(event.target.value as LastCardRule)}><option value="number">{t.finalNumber}</option><option value="utility">{t.finalUtility}</option><option value="any">{t.finalAny}</option></select></div>
+                <div><label className="field-label" htmlFor="home-draw-mode">{t.drawRule}</label><select id="home-draw-mode" value={drawMode} onChange={event => setDrawMode(event.target.value as DrawMode)}><option value="draw-1">{t.draw1}</option><option value="match-color">{t.drawMatchColorShort}</option><option value="until-playable">{t.drawPlayableShort}</option></select></div>
+                <div><label className="field-label" htmlFor="home-handswap">{t.handswap}</label><select id="home-handswap" value={handSwap} onChange={event => setHandSwap(event.target.value as HandSwapRule)}><option value="off">{t.handswapOff}</option><option value="only-7">{t.handswap7}</option><option value="only-0">{t.handswap0}</option><option value="both">{t.handswapBoth}</option></select></div>
+                <div className="rule-span-full"><label className="field-label" htmlFor="home-wia">{t.wiaTimer}</label><select id="home-wia" value={wiaSeconds} onChange={event => setWiaSeconds(Number(event.target.value) as GameSettings['wiaSeconds'])}><option value={2}>{t.seconds(2)}</option><option value={3}>{t.seconds(3)}</option><option value={4}>{t.seconds(4)}</option><option value={5}>{t.seconds(5)}</option></select></div>
               </div>
-              <div className="special-toggles-grid" role="group" aria-label="Special rules">
+              <div className="special-toggles-grid" role="group" aria-label={t.specialRules}>
                 <label className={`toggle-pill-card ${jumpIn ? 'is-on' : ''}`}>
                   <input type="checkbox" checked={jumpIn} onChange={event => setJumpIn(event.target.checked)} />
                   <span className="toggle-pill-dot" aria-hidden="true" />
-                  <span>Jump In</span>
+                  <span>{t.jumpIn}</span>
                 </label>
                 <label className={`toggle-pill-card ${varRule ? 'is-on' : ''}`}>
                   <input type="checkbox" checked={varRule} onChange={event => setVarRule(event.target.checked)} />
                   <span className="toggle-pill-dot" aria-hidden="true" />
-                  <span>VAR</span>
+                  <span>{t.varLabel}</span>
                 </label>
                 <label className={`toggle-pill-card ${restockDraw ? 'is-on' : ''}`}>
                   <input type="checkbox" checked={restockDraw} onChange={event => setRestockDraw(event.target.checked)} />
                   <span className="toggle-pill-dot" aria-hidden="true" />
-                  <span>Restock</span>
+                  <span>{t.restock}</span>
                 </label>
               </div>
-              <div className="panel-divider"><span>ROOM BACKGROUND</span></div>
+              <div className="panel-divider"><span>{t.roomBackground}</span></div>
               <div className="background-options">
-                <button className={backgroundType === 'gradient' ? 'selected' : ''} onClick={() => setBackgroundType('gradient')}><span className="background-swatch swatch-gradient" />Gradient</button>
-                <button className={backgroundType === 'color' ? 'selected' : ''} onClick={() => setBackgroundType('color')}><span className="background-swatch swatch-color" />Color</button>
-                <button className={backgroundType === 'image' ? 'selected' : ''} onClick={() => setBackgroundType('image')}><span className="background-swatch swatch-image" />Image</button>
+                <button className={backgroundType === 'gradient' ? 'selected' : ''} onClick={() => setBackgroundType('gradient')}><span className="background-swatch swatch-gradient" />{t.gradient}</button>
+                <button className={backgroundType === 'color' ? 'selected' : ''} onClick={() => setBackgroundType('color')}><span className="background-swatch swatch-color" />{t.colorShort}</button>
+                <button className={backgroundType === 'image' ? 'selected' : ''} onClick={() => setBackgroundType('image')}><span className="background-swatch swatch-image" />{t.image}</button>
               </div>
               {backgroundType === 'color' && <div className="home-color-row"><input type="color" value={backgroundColor} onChange={event => setBackgroundColor(event.target.value)} /><span>{backgroundColor.toUpperCase()}</span></div>}
               {backgroundType === 'image' && (
@@ -907,10 +953,10 @@ export default function App() {
                     <input ref={homeFileRef} type="file" accept="image/*" className="sr-only" onChange={event => void onPickHomeFile(event)} />
                     <button type="button" className="button-secondary file-browse-button" onClick={() => homeFileRef.current?.click()} disabled={loadingBgFile}>
                       {loadingBgFile ? <LoaderCircle className="spin" size={14} /> : <Upload size={14} />}
-                      {loadingBgFile ? 'Optimizing…' : 'Browse local file'}
+                      {loadingBgFile ? t.optimizing : t.browseLocal}
                     </button>
                     {backgroundUrl && (
-                      <button type="button" className="text-button" onClick={() => setBackgroundUrl('')}>Clear</button>
+                      <button type="button" className="text-button" onClick={() => setBackgroundUrl('')}>{t.clear}</button>
                     )}
                   </div>
                   {backgroundUrl && isValidImageBackground(backgroundUrl) && (
@@ -920,30 +966,30 @@ export default function App() {
                   )}
                 </div>
               )}
-              <button className="button-primary create-room-button" onClick={create} disabled={busy}>{busy ? <LoaderCircle className="spin" size={17} /> : <Plus size={17} />}{busy ? 'Creating room…' : 'Create a room'}<ArrowRight size={17} /></button>
-              <button className="text-button join-toggle" onClick={() => { setShowJoin(true); setHomeError(''); }}>Already have an invite? Join a room <ArrowRight size={14} /></button>
+              <button className="button-primary create-room-button" onClick={create} disabled={busy}>{busy ? <LoaderCircle className="spin" size={17} /> : <Plus size={17} />}{busy ? t.creatingRoom : t.createRoom}<ArrowRight size={17} /></button>
+              <button className="text-button join-toggle" onClick={() => { setShowJoin(true); setHomeError(''); }}>{t.joinToggle} <ArrowRight size={14} /></button>
             </>
           ) : (
             <>
-              <div className="panel-divider"><span>{inviteCode ? `INVITED TO ${inviteCode}` : 'JOIN AN EXISTING ROOM'}</span></div>
+              <div className="panel-divider"><span>{inviteCode ? t.invitedTo(inviteCode) : t.joinExisting}</span></div>
               {canResumeHost && (
                 <button className="button-secondary create-room-button" onClick={resume} disabled={busy}>
                   {busy ? <LoaderCircle className="spin" size={17} /> : <RotateCcw size={17} />}
-                  Resume your hosted room
+                  {t.resumeHost}
                 </button>
               )}
-              <label className="field-label" htmlFor="join-link">ROOM CODE OR INVITE LINK</label>
-              <textarea id="join-link" className="join-textarea" rows={2} placeholder="Paste the 6-character code or full Wia invite link…" value={joinValue} onChange={event => setJoinValue(event.target.value)} />
-              <p className="field-hint">Works with the 6-character code or invite link on any network. Testing two players on one PC? Use a Private/Incognito window or second browser.</p>
-              <button className="button-primary create-room-button" onClick={join} disabled={busy}>{busy ? <LoaderCircle className="spin" size={17} /> : <Link2 size={17} />}{busy ? 'Joining…' : 'Join room'}<ArrowRight size={17} /></button>
-              <button className="text-button join-toggle" onClick={() => { setShowJoin(false); setHomeError(''); }}> <ArrowLeft size={14} /> Back to create a room</button>
+              <label className="field-label" htmlFor="join-link">{t.roomCodeOrLink}</label>
+              <textarea id="join-link" className="join-textarea" rows={2} placeholder={t.joinPlaceholder} value={joinValue} onChange={event => setJoinValue(event.target.value)} />
+              <p className="field-hint">{t.joinHint}</p>
+              <button className="button-primary create-room-button" onClick={join} disabled={busy}>{busy ? <LoaderCircle className="spin" size={17} /> : <Link2 size={17} />}{busy ? t.joining : t.joinRoom}<ArrowRight size={17} /></button>
+              <button className="text-button join-toggle" onClick={() => { setShowJoin(false); setHomeError(''); }}> <ArrowLeft size={14} /> {t.backToCreate}</button>
             </>
           )}
           {homeError && <div className="inline-error home-error"><AlertCircle size={15} />{homeError}</div>}
-          <div className="home-footnote"><ShieldCheck size={15} /><span>No accounts, ads, or downloads. Synced securely over HTTPS/WebSocket with anonymous auth.</span></div>
+          <div className="home-footnote"><ShieldCheck size={15} /><span>{t.homeFootnote}</span></div>
         </section>
       </div>
-      <footer className="home-footer"><span>WIA CARD PARTY</span><span>Made for the group chat.</span></footer>
+      <footer className="home-footer"><span>{t.footerLeft}</span><span>{t.footerRight}</span></footer>
       {avatarOpen && (
         <AvatarEditor
           name={name}
@@ -953,6 +999,7 @@ export default function App() {
             writeSavedAvatar(next);
           }}
           onClose={() => setAvatarOpen(false)}
+          t={t}
         />
       )}
     </main>
@@ -964,11 +1011,13 @@ function HandStackButton({
   count,
   canHover,
   onStep,
+  t,
 }: {
   side: 'left' | 'right';
   count: number;
   canHover: boolean;
   onStep: () => void;
+  t: Translation;
 }) {
   const hoverTimerRef = useRef<number | null>(null);
   const trigger = () => {
@@ -1008,7 +1057,7 @@ function HandStackButton({
       <span className="stack-card-front">
         <span className="stack-arrow">{side === 'left' ? '‹' : '›'}</span>
         <strong>{count}</strong>
-        <span className="stack-sub">{side === 'left' ? 'PREV' : 'NEXT'}</span>
+        <span className="stack-sub">{side === 'left' ? t.prevStack : t.nextStack}</span>
       </span>
     </button>
   );
@@ -1022,6 +1071,8 @@ function RoomScreen({
   onCloseTheme,
   localAvatar,
   onUpdateAvatar,
+  lang,
+  onChangeLang,
 }: {
   snapshot: ReturnType<typeof gameStore.getSnapshot>;
   onLeave: () => void;
@@ -1030,7 +1081,10 @@ function RoomScreen({
   onCloseTheme: () => void;
   localAvatar: string;
   onUpdateAvatar: (next: string) => void;
+  lang: Lang;
+  onChangeLang: (next: Lang) => void;
 }) {
+  const t = translations[lang];
   const game = snapshot.game;
   const maxVisible = useMaxVisibleCards();
   const canHover = useHoverCapable();
@@ -1416,16 +1470,17 @@ function RoomScreen({
       <div className="room-overlay" />
       <header className="room-header">
         <a className="brand-lockup room-brand" href="#" onClick={event => event.preventDefault()}><span className="brand-mark">W</span><span>wia<span className="brand-period">.</span></span></a>
-        <button className="room-code-pill" onClick={copyInvite} title="Copy room invite"><span className="room-code-label">ROOM</span><strong>{displayCode}</strong>{copied ? <Check size={14} /> : <Copy size={14} />}</button>
+        <button className="room-code-pill" onClick={copyInvite} title={t.copyInviteTitle}><span className="room-code-label">{t.roomLabel}</span><strong>{displayCode}</strong>{copied ? <Check size={14} /> : <Copy size={14} />}</button>
         <div className="room-header-right">
-          <span className={`connection-status ${snapshot.connected ? 'online' : 'offline'}`}>{snapshot.connected ? <Wifi size={14} /> : <WifiOff size={14} />}{snapshot.connected ? 'Connected' : 'Reconnecting'}</span>
+          <LanguageSwitch lang={lang} onChange={onChangeLang} title={t.langToggleTitle} />
+          <span className={`connection-status ${snapshot.connected ? 'online' : 'offline'}`}>{snapshot.connected ? <Wifi size={14} /> : <WifiOff size={14} />}{snapshot.connected ? t.connected : t.reconnecting}</span>
           <span className="header-player-count"><Users size={14} />{game.players.filter(player => player.connected).length}/{MAX_PLAYERS}</span>
-          <button className="avatar-header-btn" onClick={() => setAvatarOpen(true)} title="Change your avatar" aria-label="Change your avatar">
+          <button className="avatar-header-btn" onClick={() => setAvatarOpen(true)} title={t.changeAvatarTitle} aria-label={t.changeAvatarTitle}>
             <PlayerAvatar name={me?.name ?? snapshot.playerName} avatar={myAvatar || undefined} index={0} />
           </button>
-          <button className="icon-button header-action" onClick={onOpenTheme} title="Change room background" disabled={!isHost}><Palette size={17} /></button>
-          <button className="icon-button header-action" onClick={() => setRulesOpen(!rulesOpen)} title="Room rules"><Settings2 size={17} /></button>
-          <button className="icon-button header-action" onClick={onLeave} title="Leave room"><DoorOpen size={17} /></button>
+          <button className="icon-button header-action" onClick={onOpenTheme} title={t.changeBgTitle} disabled={!isHost}><Palette size={17} /></button>
+          <button className="icon-button header-action" onClick={() => setRulesOpen(!rulesOpen)} title={t.roomRulesTitle}><Settings2 size={17} /></button>
+          <button className="icon-button header-action" onClick={onLeave} title={t.leaveRoomTitle}><DoorOpen size={17} /></button>
         </div>
       </header>
 
@@ -1435,137 +1490,87 @@ function RoomScreen({
       {game.status === 'lobby' ? (
         <section className="lobby-screen">
           <div className="lobby-left">
-            <div className="eyebrow"><span className="live-dot" /> ROOM LOBBY</div>
-            <h1>Gather the<br /><span>usual suspects.</span></h1>
-            <p className="lobby-description">Send the invite link to your group. They can join now or jump in after the game starts.</p>
+            <div className="eyebrow"><span className="live-dot" /> {t.lobbyEyebrow}</div>
+            <h1>{t.lobbyTitle1}<br /><span>{t.lobbyTitle2}</span></h1>
+            <p className="lobby-description">{t.lobbyDesc}</p>
             <div className="invite-panel">
-              <div><span className="room-code-label">YOUR ROOM CODE</span><strong>{displayCode}</strong></div>
-              <button className="button-primary" onClick={copyInvite}>{copied ? <Check size={16} /> : <Link2 size={16} />}{copied ? 'Copied!' : 'Copy invite link'}</button>
+              <div><span className="room-code-label">{t.yourRoomCode}</span><strong>{displayCode}</strong></div>
+              <button className="button-primary" onClick={copyInvite}>{copied ? <Check size={16} /> : <Link2 size={16} />}{copied ? t.copied : t.copyInviteLink}</button>
             </div>
             {showInvite && <div className="invite-fallback"><textarea readOnly value={inviteUrl} onFocus={event => event.currentTarget.select()} /><button onClick={() => setShowInvite(false)}><X size={14} /></button></div>}
             <div className="players-card">
-              <div className="section-heading"><div><span className="eyebrow">THE TABLE</span><h2>Players <span className="count-bubble">{game.players.length}</span></h2></div><span className="max-cap">MAX {MAX_PLAYERS}</span></div>
+              <div className="section-heading"><div><span className="eyebrow">{t.theTable}</span><h2>{t.playersHeading} <span className="count-bubble">{game.players.length}</span></h2></div><span className="max-cap">MAX {MAX_PLAYERS}</span></div>
               <div className="lobby-player-list">
                 {game.players.map((player, index) => (
                   <div className="lobby-player-row" key={player.id}>
                     {player.id === myId ? (
-                      <button type="button" className="avatar-trigger-btn avatar-trigger-sm" onClick={() => setAvatarOpen(true)} title="Change your avatar">
+                      <button type="button" className="avatar-trigger-btn avatar-trigger-sm" onClick={() => setAvatarOpen(true)} title={t.changeAvatarTitle}>
                         <PlayerAvatar name={player.name} avatar={player.avatar ?? (myAvatar || undefined)} index={index} />
                       </button>
                     ) : (
                       <PlayerAvatar name={player.name} avatar={player.avatar} index={index} />
                     )}
-                    <div className="player-name-stack"><strong>{player.name}{player.id === myId ? ' (you)' : ''}</strong><span>{player.connected ? 'At the table' : 'Disconnected'}</span></div>
+                    <div className="player-name-stack"><strong>{player.name}{player.id === myId ? t.youSuffix : ''}</strong><span>{player.connected ? t.atTheTable : t.disconnected}</span></div>
                     {player.id === myId && (
-                      <button type="button" className="lobby-avatar-btn" onClick={() => setAvatarOpen(true)}>Avatar</button>
+                      <button type="button" className="lobby-avatar-btn" onClick={() => setAvatarOpen(true)}>{t.avatarBtn}</button>
                     )}
-                    {player.isHost && <span className="host-label"><Crown size={12} /> HOST</span>}
+                    {player.isHost && <span className="host-label"><Crown size={12} /> {t.hostBadge}</span>}
                     <span className={`presence-dot ${player.connected ? 'online' : ''}`} />
                   </div>
                 ))}
               </div>
             </div>
             {isHost ? (
-              <button className="button-primary start-button" disabled={game.players.filter(player => player.connected).length < 2} onClick={() => gameStore.act({ type: 'START_GAME' })}>Deal the cards <ArrowRight size={17} /></button>
-            ) : <div className="waiting-card"><span className="waiting-pulse" /> Waiting for {host?.name ?? 'the host'} to deal…</div>}
-            <p className="lobby-footnote"><ShieldCheck size={14} /> Switching tabs or refreshing keeps your seat and hand. Only the host sees the full deck.</p>
+              <button className="button-primary start-button" disabled={game.players.filter(player => player.connected).length < 2} onClick={() => gameStore.act({ type: 'START_GAME' })}>{t.dealCards} <ArrowRight size={17} /></button>
+            ) : <div className="waiting-card"><span className="waiting-pulse" /> {t.waitingForHost(host?.name ?? 'host')}</div>}
+            <p className="lobby-footnote"><ShieldCheck size={14} /> {t.lobbyFootnote}</p>
           </div>
           <aside className="lobby-right">
             <div className="side-card">
-              <div className="side-card-title"><Settings2 size={17} /><div><h3>House rules</h3><span>{isHost ? 'Make it your kind of game.' : 'Set by the room creator.'}</span></div></div>
-              <RuleFields settings={settingsDraft ?? game.settings} disabled={!isHost} onChange={updateRules} />
-              {!isHost && <div className="locked-note"><ShieldCheck size={14} /> Only {host?.name ?? 'the host'} can change rules.</div>}
+              <div className="side-card-title"><Settings2 size={17} /><div><h3>{t.houseRules}</h3><span>{isHost ? t.houseRulesHost : t.houseRulesGuest}</span></div></div>
+              <RuleFields settings={settingsDraft ?? game.settings} disabled={!isHost} onChange={updateRules} t={t} />
+              {!isHost && <div className="locked-note"><ShieldCheck size={14} /> {t.onlyHostRules(host?.name ?? 'host')}</div>}
             </div>
             <div className="side-card side-card-compact">
-              <div className="side-card-title"><Paintbrush2 size={17} /><div><h3>Room look</h3><span>Gradient, color, or image URL.</span></div></div>
-              <button className="button-secondary full-width" onClick={onOpenTheme} disabled={!isHost}><Palette size={16} /> Customize background</button>
-              {!isHost && <p className="field-hint">The room creator controls the shared background.</p>}
+              <div className="side-card-title"><Paintbrush2 size={17} /><div><h3>{t.roomLook}</h3><span>{t.roomLookSub}</span></div></div>
+              <button className="button-secondary full-width" onClick={onOpenTheme} disabled={!isHost}><Palette size={16} /> {t.customizeBg}</button>
+              {!isHost && <p className="field-hint">{t.hostControlsBg}</p>}
             </div>
-            <div className="side-card network-card"><div className="network-card-icon"><Wifi size={18} /></div><div><strong>HTTPS / Firebase relay</strong><p>Works on Wi-Fi, 4G/5G, VPNs, and strict firewalls. Hands stay private per player.</p></div></div>
+            <div className="side-card network-card"><div className="network-card-icon"><Wifi size={18} /></div><div><strong>{t.relayTitle}</strong><p>{t.relayDesc}</p></div></div>
           </aside>
         </section>
       ) : (
         <section className="game-screen">
           <div className="game-topline">
-            <div className="game-mode-label"><span className={`status-dot ${finished ? 'finished' : 'playing'}`} />{finished ? 'ROUND COMPLETE' : 'LIVE TABLE'}</div>
-            <div className="game-meta"><span><Users size={14} /> {game.players.length} players</span><span><Shuffle size={14} /> {game.drawPileCount} draw cards</span></div>
-            <button className="small-rules-button" onClick={() => setRulesOpen(!rulesOpen)}><CircleHelp size={14} /> Rules</button>
+            <div className="game-mode-label"><span className={`status-dot ${finished ? 'finished' : 'playing'}`} />{finished ? t.roundComplete : t.liveTable}</div>
+            <div className="game-meta"><span><Users size={14} /> {t.playersCount(game.players.length)}</span><span><Shuffle size={14} /> {t.drawCardsCount(game.drawPileCount)}</span></div>
+            <button className="small-rules-button" onClick={() => setRulesOpen(!rulesOpen)}><CircleHelp size={14} /> {t.rulesBtn}</button>
           </div>
 
           {rulesOpen && (
-            <div className="rules-popover" role="dialog" aria-label="Active house rules">
-              <button className="popover-close" onClick={() => setRulesOpen(false)} aria-label="Close rules"><X size={14} /></button>
-              <strong>Active rules</strong>
-              <p>
-                <b>Stacking:</b>{' '}
-                {game.settings.stacking === 'none'
-                  ? 'Off — pending +2 / +4 must be drawn immediately.'
-                  : game.settings.stacking === 'unrestricted'
-                    ? 'No restriction — any +2 or +4 can stack on any +2 / +4.'
-                    : 'Same number or same active color only.'}
-              </p>
-              <p>
-                <b>Final card:</b>{' '}
-                {game.settings.lastCard === 'any'
-                  ? 'Any legal card can win the round.'
-                  : game.settings.lastCard === 'number'
-                    ? 'Must win on a number card (0–9).'
-                    : 'Must win on a utility card (Skip, No U, +2, Wild, or +4).'}
-              </p>
-              <p>
-                <b>Draw rule:</b>{' '}
-                {drawMode === 'match-color'
-                  ? 'Draw until matching the active color (or Wild / +4). Colored utility cards keep drawing if they do not match.'
-                  : drawMode === 'until-playable'
-                    ? 'Draw until you pull a playable card (Wild / +4 count as playable).'
-                    : 'Draw 1 card per turn.'}{' '}
-                You keep your turn after drawing and must draw or play a card to end your turn.
-              </p>
-              <p>
-                <b>No U (⇄):</b> Reverses direction (acts as Skip with 2 players). On a stacked +2 / +4, bounces the whole stack back to the last player who stacked.
-              </p>
-              <p>
-                <b>Handswap:</b>{' '}
-                {(game.settings.handSwap ?? 'off') === 'only-7'
-                  ? 'Only 7 — playing a 7 lets you swap hands with any player.'
-                  : (game.settings.handSwap ?? 'off') === 'only-0'
-                    ? 'Only 0 — playing a 0 rotates every hand in the current direction.'
-                    : (game.settings.handSwap ?? 'off') === 'both'
-                      ? 'Both 7 & 0 — 7 swaps with a chosen player; 0 rotates every hand.'
-                      : 'Off.'}
-              </p>
-              <p>
-                <b>Jump In:</b>{' '}
-                {game.settings.jumpIn
-                  ? 'On — when you hold an identical color & number card after someone plays, a 1-second JUMP IN! QTE opens. Tap your matching card to hijack the turn.'
-                  : 'Off.'}
-              </p>
-              <p>
-                <b>VAR:</b>{' '}
-                {game.settings.varRule
-                  ? 'On — challenge the last +2 / +4 play. If they had another playable card, they draw it; otherwise you draw it +2 and end your turn.'
-                  : 'Off.'}
-              </p>
-              <p>
-                <b>Pile restock draw:</b>{' '}
-                {game.settings.restockDraw !== false
-                  ? 'On — if the pile runs out mid-draw, it auto-restocks and you keep drawing.'
-                  : 'Off — you stop drawing when the pile empties; it restocks on the next player’s turn.'}
-              </p>
-              <p>
-                <b>Wia timer:</b> {game.settings.wiaSeconds} seconds to call WIA! before others press CATCH!.
-              </p>
+            <div className="rules-popover" role="dialog" aria-label={t.activeRules}>
+              <button className="popover-close" onClick={() => setRulesOpen(false)} aria-label={t.closeRules}><X size={14} /></button>
+              <strong>{t.activeRules}</strong>
+              <p><b>{t.stacking}:</b> {t.ruleStackingText(game.settings.stacking)}</p>
+              <p><b>{t.finalCard}:</b> {t.ruleFinalText(game.settings.lastCard)}</p>
+              <p><b>{t.drawRule}:</b> {t.ruleDrawText(drawMode)}</p>
+              <p><b>No U (⇄):</b> {t.ruleNoUText}</p>
+              <p><b>{t.handswap}:</b> {t.ruleHandswapText(game.settings.handSwap ?? 'off')}</p>
+              <p><b>{t.jumpIn}:</b> {t.ruleJumpInText(Boolean(game.settings.jumpIn))}</p>
+              <p><b>{t.varLabel}:</b> {t.ruleVarText(Boolean(game.settings.varRule))}</p>
+              <p><b>{t.restock}:</b> {t.ruleRestockText(game.settings.restockDraw !== false)}</p>
+              <p><b>{t.wiaTimer}:</b> {t.ruleWiaText(game.settings.wiaSeconds)}</p>
             </div>
           )}
 
           {!useArcSeating && opponents.length > 0 && (
-            <div className="opponents-strip" aria-label="Players in this game">
+            <div className="opponents-strip" aria-label={t.playersHeading}>
               {opponents.map((player, index) => (
                 <div className={`opponent-chip ${player.id === game.currentPlayerId ? 'is-active' : ''} ${!player.connected ? 'is-away' : ''}`} key={player.id}>
                   <PlayerAvatar name={player.name} avatar={player.avatar} index={index} />
-                  <div className="opponent-info"><strong>{player.name}</strong><span>{player.cardCount} cards</span></div>
+                  <div className="opponent-info"><strong>{player.name}</strong><span>{t.cardsLabel(player.cardCount)}</span></div>
                   {player.id === game.currentPlayerId && <span className="turn-pip" />}
-                  {player.cardCount === 1 && <span className="one-card-dot" title="One card left" />}
+                  {player.cardCount === 1 && <span className="one-card-dot" title={t.cardsLabel(1)} />}
                 </div>
               ))}
             </div>
@@ -1626,7 +1631,7 @@ function RoomScreen({
                 <CardBack small />
                 <span className="pile-count">{game.drawPileCount}</span>
               </button>
-              <span className="pile-label">PILE</span>
+              <span className="pile-label">{t.pileLabel}</span>
             </div>
 
             {/* Opponents seated around the table arc */}
@@ -1639,31 +1644,31 @@ function RoomScreen({
                   style={{ left: `${seat.leftPct}%`, top: `${seat.topPct}%` }}
                 >
                   <PlayerAvatar name={player.name} avatar={player.avatar} index={index} />
-                  <div className="opponent-info"><strong>{player.name}</strong><span>{player.cardCount} cards</span></div>
+                  <div className="opponent-info"><strong>{player.name}</strong><span>{t.cardsLabel(player.cardCount)}</span></div>
                   {player.id === game.currentPlayerId && <span className="turn-pip" />}
-                  {player.cardCount === 1 && <span className="one-card-dot" title="One card left" />}
+                  {player.cardCount === 1 && <span className="one-card-dot" title={t.cardsLabel(1)} />}
                 </div>
               );
             })}
 
             <div className="turn-announcement">
-              {finished ? <><Trophy size={16} /> {game.players.find(player => player.id === game.winnerId)?.name ?? 'Someone'} wins!</> : myTurn ? <><Sparkles size={15} /> Your turn</> : <><Clock3 size={15} /> {game.players.find(player => player.id === game.currentPlayerId)?.name ?? 'Waiting'} is playing</>}
+              {finished ? <><Trophy size={16} /> {game.players.find(player => player.id === game.winnerId)?.name ?? 'Someone'} {t.winsSuffix}</> : myTurn ? <><Sparkles size={15} /> {t.yourTurn}</> : <><Clock3 size={15} /> {t.isPlaying(game.players.find(player => player.id === game.currentPlayerId)?.name ?? '…')}</>}
             </div>
 
-            {game.pendingDraw > 0 && <div className="stack-alert"><span className="stack-alert-value">+{game.pendingDraw}</span><span>cards waiting — stack or draw</span></div>}
+            {game.pendingDraw > 0 && <div className="stack-alert"><span className="stack-alert-value">+{game.pendingDraw}</span><span>{t.stackWaiting}</span></div>}
 
             {/* 1-second Jump In QTE banner (shown only when an eligible player holds a matching card) */}
             {isJumpInPhase && game.jumpIn && (
               canJumpInNow ? (
                 <div className="jumpin-qte-banner" key={game.jumpIn.startedAt} aria-live="assertive">
                   <div className="jumpin-qte-copy">
-                    <strong>⚡ JUMP IN!</strong>
-                    <span>Tap your matching card now to hijack the turn!</span>
+                    <strong>⚡ {t.jumpInTitle}</strong>
+                    <span>{t.jumpInSub}</span>
                   </div>
                   <div className="jumpin-qte-bar"><span /></div>
                 </div>
               ) : (
-                <div className="jumpin-wait-pill">Jump In window…</div>
+                <div className="jumpin-wait-pill">{t.jumpInWait}</div>
               )
             )}
 
@@ -1672,11 +1677,11 @@ function RoomScreen({
               <div className="nou-cinema-overlay" key={game.noUEffect.startedAt} aria-live="assertive">
                 <div className="nou-cinema-burst" aria-hidden="true" />
                 <div className="nou-cinema-card">
-                  <CardView card={game.noUEffect.card} />
+                  <CardView card={game.noUEffect.card} lang={lang} />
                 </div>
                 <div className="nou-cinema-caption">
                   <strong>NO U!</strong>
-                  <span>{game.noUEffect.actorName} bounced +{game.noUEffect.penalty} back to {game.noUEffect.targetName}!</span>
+                  <span>{t.noUBounced(game.noUEffect.actorName, game.noUEffect.penalty, game.noUEffect.targetName)}</span>
                 </div>
               </div>
             )}
@@ -1697,7 +1702,7 @@ function RoomScreen({
                       style={{ left: `${Math.max(18, Math.min(82, callerSeat.leftPct))}%`, top: `${Math.max(16, Math.min(84, callerSeat.topPct))}%` }}
                     >
                       <span className="var-card-chip">VAR</span>
-                      <strong>{game.varChallenge.challengerName} called VAR!</strong>
+                      <strong>{t.varCalled(game.varChallenge.challengerName)}</strong>
                     </div>
                   );
                 })()}
@@ -1720,11 +1725,11 @@ function RoomScreen({
                         <span className="var-s-card s3" />
                         <span className="var-s-card s4" />
                       </div>
-                      <strong>Checking {game.varChallenge.targetName}&apos;s hand…</strong>
+                      <strong>{t.varChecking(game.varChallenge.targetName)}</strong>
                       <span>
                         {game.varChallenge.againstLabel
-                          ? `Looking for a playable card vs ${game.varChallenge.againstLabel}`
-                          : 'Looking for another playable card'}
+                          ? t.varCheckingVs(game.varChallenge.againstLabel)
+                          : t.varCheckingDefault}
                       </span>
                     </div>
                   );
@@ -1737,13 +1742,13 @@ function RoomScreen({
                     </div>
                     <strong>
                       {game.varChallenge.hasPlayable
-                        ? `${game.varChallenge.targetName} HAD A PLAYABLE CARD!`
-                        : `${game.varChallenge.targetName} HAD NO PLAYABLE CARD!`}
+                        ? t.varHadPlayable(game.varChallenge.targetName)
+                        : t.varNoPlayable(game.varChallenge.targetName)}
                     </strong>
                     <span>
                       {game.varChallenge.hasPlayable
-                        ? `${game.varChallenge.targetName} draws +${game.varChallenge.penalty}!`
-                        : `${game.varChallenge.challengerName} draws +${game.varChallenge.penalty + 2} (${game.varChallenge.penalty}+2)!`}
+                        ? t.varPenaltyDraws(game.varChallenge.targetName, game.varChallenge.penalty)
+                        : t.varPenaltyPlus2(game.varChallenge.challengerName, game.varChallenge.penalty + 2, game.varChallenge.penalty)}
                     </span>
                   </div>
                 )}
@@ -1755,21 +1760,21 @@ function RoomScreen({
                 <div className="wia-hype-ring" aria-hidden="true" />
                 <div className="wia-hype-badge">
                   <span className="wia-hype-kicker">
-                    {activeHype.kind === 'saved' ? 'SAFE!' : activeHype.kind === 'caught' ? 'BLOCKED!' : 'TOO SLOW!'}
+                    {activeHype.kind === 'saved' ? t.wiaSafe : activeHype.kind === 'caught' ? t.wiaBlocked : t.wiaTooSlow}
                   </span>
                   <strong>
                     {activeHype.kind === 'saved'
                       ? 'WIA!'
                       : activeHype.kind === 'caught'
-                        ? 'CAUGHT! +2'
-                        : 'MISSED! +2'}
+                        ? t.wiaCaughtTitle
+                        : t.wiaMissedTitle}
                   </strong>
                   <span className="wia-hype-sub">
                     {activeHype.kind === 'saved'
-                      ? `${activeHype.targetName} called Wia in time!`
+                      ? t.wiaSavedSub(activeHype.targetName)
                       : activeHype.kind === 'caught'
-                        ? `${activeHype.catcherName ?? 'Someone'} blocked ${activeHype.targetName}!`
-                        : `${activeHype.targetName} forgot to call Wia!`}
+                        ? t.wiaCaughtSub(activeHype.catcherName ?? '…', activeHype.targetName)
+                        : t.wiaMissedSub(activeHype.targetName)}
                   </span>
                 </div>
               </div>
@@ -1783,9 +1788,8 @@ function RoomScreen({
                       className="previous-card-wrap"
                       key={`prev-${game.previousCard.id}`}
                       style={{ '--prev-tilt': `${prevTiltDeg}deg` } as CSSProperties}
-                      title="Previous card played"
                     >
-                      <CardView card={game.previousCard} />
+                      <CardView card={game.previousCard} lang={lang} />
                     </div>
                   )}
                   <div
@@ -1797,25 +1801,25 @@ function RoomScreen({
                       '--card-tilt': `${topTiltDeg}deg`,
                     } as CSSProperties}
                   >
-                    {game.topCard ? <CardView card={game.topCard} /> : <div className="empty-discard">PLAY<br />HERE</div>}
+                    {game.topCard ? <CardView card={game.topCard} lang={lang} /> : <div className="empty-discard">{t.playHere}</div>}
                   </div>
                 </div>
-                <span className="pile-label">{game.previousCard ? 'PREV · ACTIVE' : 'ON THE TABLE'}</span>
-                {game.activeColor && <span className={`active-color-tag color-tag-${game.activeColor}`}><i /> {game.activeColor.toUpperCase()}</span>}
+                <span className="pile-label">{game.previousCard ? t.prevActive : t.onTheTable}</span>
+                {game.activeColor && <span className={`active-color-tag color-tag-${game.activeColor}`}><i /> {t.colors[game.activeColor]?.toUpperCase() ?? game.activeColor.toUpperCase()}</span>}
               </div>
             </div>
 
             <div className="table-bottom-info">
               <span className={`round-direction ${game.direction === -1 ? 'is-ccw' : 'is-cw'}`}>
                 <RotateCcw size={14} className={game.direction === 1 ? 'spin-cw-slow' : 'spin-ccw-slow'} />
-                {game.direction === 1 ? 'Clockwise ↻' : 'Counter-clockwise ↺'}
+                {game.direction === 1 ? t.clockwise : t.counterClockwise}
               </span>
               <span className="last-event">{game.lastEvent}</span>
             </div>
           </div>
 
           {finished && (
-            <div className="winner-banner"><div className="winner-cup"><Trophy size={22} /></div><div><span className="eyebrow">ROUND WINNER</span><strong>{game.players.find(player => player.id === game.winnerId)?.name ?? 'Player'}</strong></div>{isHost && <button className="button-primary" onClick={() => gameStore.act({ type: 'RESET_ROUND' })}>Play again <RotateCcw size={15} /></button>}</div>
+            <div className="winner-banner"><div className="winner-cup"><Trophy size={22} /></div><div><span className="eyebrow">{t.roundWinner}</span><strong>{game.players.find(player => player.id === game.winnerId)?.name ?? 'Player'}</strong></div>{isHost && <button className="button-primary" onClick={() => gameStore.act({ type: 'RESET_ROUND' })}>{t.playAgain} <RotateCcw size={15} /></button>}</div>
           )}
 
           {/* Big middle-bottom action bar: Draw + Play + reserved WIA/CATCH slot + optional VAR */}
@@ -1826,7 +1830,7 @@ function RoomScreen({
               onClick={() => gameStore.act({ type: 'DRAW_CARDS' })}
             >
               <ArrowDownToLine size={18} />
-              <span>{drawButtonLabel(drawMode, game.pendingDraw)}</span>
+              <span>{drawButtonLabel(drawMode, game.pendingDraw, t)}</span>
             </button>
 
             <button
@@ -1835,7 +1839,7 @@ function RoomScreen({
               onClick={playSelectedCard}
             >
               <Play size={17} />
-              <span>{selectedCard ? (myTurn ? 'Play card' : 'Jump In!') : 'Select a card'}</span>
+              <span>{selectedCard ? (myTurn ? t.playCard : t.jumpInTitle) : t.selectCard}</span>
             </button>
 
             {game.settings.varRule && (
@@ -1843,9 +1847,9 @@ function RoomScreen({
                 className={`button-secondary action-pill var-action ${canCallVar ? 'is-ready' : ''}`}
                 disabled={!canCallVar}
                 onClick={() => gameStore.act({ type: 'VAR_CHALLENGE' })}
-                title="Challenge the last +2 / +4 play"
+                title={t.varDesc}
               >
-                <span>VAR</span>
+                <span>{t.varLabel}</span>
               </button>
             )}
 
@@ -1855,7 +1859,7 @@ function RoomScreen({
                   className={`wia-action-button ${isWiaPlayer ? 'is-own' : 'is-catch'}`}
                   onClick={() => gameStore.act({ type: isWiaPlayer ? 'WIA_PRESS' : 'WIA_CATCH' })}
                 >
-                  <span>{isWiaPlayer ? 'WIA! ⚡' : 'CATCH! ✋'}</span>
+                  <span>{isWiaPlayer ? 'WIA! ⚡' : lang === 'vi' ? 'BẮT! ✋' : 'CATCH! ✋'}</span>
                   <small>{secondsLeft}s{!isWiaPlayer && wiaPlayer ? ` · ${wiaPlayer.name}` : ''}</small>
                 </button>
               ) : canEndTurn ? (
@@ -1863,7 +1867,7 @@ function RoomScreen({
                   className="button-secondary action-pill end-turn-action"
                   onClick={() => gameStore.act({ type: 'END_TURN' })}
                 >
-                  <span>End turn</span>
+                  <span>{t.endTurn}</span>
                   <ArrowRight size={16} />
                 </button>
               ) : (
@@ -1876,23 +1880,25 @@ function RoomScreen({
           <div className={`your-hand-area ${myTurn && !finished ? 'your-turn' : ''}`}>
             <div className="hand-meta-row">
               <span className="hand-count-label">
-                {displayedHand.length} card{displayedHand.length === 1 ? '' : 's'}
-                {totalPages > 1 ? ` · showing ${startIndex + 1}–${endIndex}` : ''}
+                {totalPages > 1
+                  ? t.showingRange(displayedHand.length, startIndex + 1, endIndex)
+                  : t.handCount(displayedHand.length)}
               </span>
               {myTurn && !finished ? (
-                <span className="your-turn-pill"><span className="live-dot" /> YOUR TURN</span>
+                <span className="your-turn-pill"><span className="live-dot" /> {t.yourTurnCaps}</span>
               ) : (
-                <span className="waiting-turn-label">{game.players.find(player => player.id === game.currentPlayerId)?.name ?? 'Round over'} is up</span>
+                <span className="waiting-turn-label">{t.isUp(game.players.find(player => player.id === game.currentPlayerId)?.name ?? '…')}</span>
               )}
             </div>
 
-            <div className="hand-fan-row" aria-label="Your cards">
+            <div className="hand-fan-row" aria-label={t.handCount(displayedHand.length)}>
               {leftHiddenCount > 0 && (
                 <HandStackButton
                   side="left"
                   count={leftHiddenCount}
                   canHover={canHover}
                   onStep={() => setHandPage(prev => Math.max(0, prev - 1))}
+                  t={t}
                 />
               )}
 
@@ -1925,11 +1931,12 @@ function RoomScreen({
                         onClick={() => void onCardClick(card, playable)}
                         disabled={!playable || finished}
                         selected={isSelected}
+                        lang={lang}
                       />
                     </div>
                   );
                 })}
-                {displayedHand.length === 0 && <span className="empty-hand">No cards in hand.</span>}
+                {displayedHand.length === 0 && <span className="empty-hand">{t.noCardsHand}</span>}
               </div>
 
               {rightHiddenCount > 0 && (
@@ -1938,6 +1945,7 @@ function RoomScreen({
                   count={rightHiddenCount}
                   canHover={canHover}
                   onStep={() => setHandPage(prev => Math.min(totalPages - 1, prev + 1))}
+                  t={t}
                 />
               )}
             </div>
@@ -1945,19 +1953,19 @@ function RoomScreen({
         </section>
       )}
 
-      {selectedWild && <div className="modal-backdrop"><section className="modal-card wild-modal"><div className="modal-heading"><div><span className="eyebrow">WILD CARD</span><h2>Choose a color</h2></div><button className="icon-button" onClick={() => setSelectedWild(null)}><X size={18} /></button></div><div className="wild-colors">{(['red', 'yellow', 'green', 'blue'] as NormalColor[]).map(color => <button key={color} className={`wild-color-button ${color}`} onClick={() => chooseWild(color)}><span />{color}</button>)}</div></section></div>}
+      {selectedWild && <div className="modal-backdrop"><section className="modal-card wild-modal"><div className="modal-heading"><div><span className="eyebrow">{t.wildCard}</span><h2>{t.chooseColor}</h2></div><button className="icon-button" onClick={() => setSelectedWild(null)} aria-label={t.cancel}><X size={18} /></button></div><div className="wild-colors">{(['red', 'yellow', 'green', 'blue'] as NormalColor[]).map(color => <button key={color} className={`wild-color-button ${color}`} onClick={() => chooseWild(color)}><span />{t.colors[color] ?? color}</button>)}</div></section></div>}
       {selectedSwapCard && (
         <div className="modal-backdrop">
           <section className="modal-card swap-modal" role="dialog" aria-modal="true" aria-labelledby="swap-title">
             <div className="modal-heading">
-              <div><span className="eyebrow">HANDSWAP · 7</span><h2 id="swap-title">Swap hands with…</h2></div>
-              <button className="icon-button" onClick={() => setSelectedSwapCard(null)} aria-label="Cancel"><X size={18} /></button>
+              <div><span className="eyebrow">{t.swapEyebrow}</span><h2 id="swap-title">{t.swapTitle}</h2></div>
+              <button className="icon-button" onClick={() => setSelectedSwapCard(null)} aria-label={t.cancel}><X size={18} /></button>
             </div>
             <div className="swap-player-list">
               {opponents.map((player, index) => (
                 <button key={player.id} className="swap-player-option" onClick={() => void confirmSwapTarget(player.id)}>
                   <PlayerAvatar name={player.name} avatar={player.avatar} index={index} />
-                  <div><strong>{player.name}</strong><span>{player.cardCount} card{player.cardCount === 1 ? '' : 's'}</span></div>
+                  <div><strong>{player.name}</strong><span>{t.cardsLabel(player.cardCount)}</span></div>
                   <ArrowRight size={15} />
                 </button>
               ))}
@@ -1965,13 +1973,14 @@ function RoomScreen({
           </section>
         </div>
       )}
-      {themeOpen && <BackgroundEditor value={game.background} onApply={applyBackground} onClose={onCloseTheme} />}
+      {themeOpen && <BackgroundEditor value={game.background} onApply={applyBackground} onClose={onCloseTheme} t={t} />}
       {avatarOpen && (
         <AvatarEditor
           name={me?.name ?? snapshot.playerName}
           value={myAvatar}
           onApply={next => void applyAvatar(next)}
           onClose={() => setAvatarOpen(false)}
+          t={t}
         />
       )}
     </main>
