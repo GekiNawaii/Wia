@@ -1012,6 +1012,7 @@ function RoomScreen({
   const [handPage, setHandPage] = useState(0);
   const [throwOrigin, setThrowOrigin] = useState<{ x: number; y: number }>({ x: 0, y: 120 });
   const [activeHype, setActiveHype] = useState<WiaOutcome | null>(null);
+  const [displayedHand, setDisplayedHand] = useState<Card[]>(snapshot.hand);
   const [flyingDraws, setFlyingDraws] = useState<Array<{
     id: number;
     toLeftPct: number;
@@ -1023,7 +1024,63 @@ function RoomScreen({
   const prevTopCardIdRef = useRef<string | null>(null);
   const lastOutcomeAtRef = useRef<number>(0);
   const drawAnimIdRef = useRef<number>(0);
+  const handRevealTimerRef = useRef<number | null>(null);
+  const displayedHandRef = useRef<Card[]>(snapshot.hand);
   const varLocalStartRef = useRef<{ key: number; localStart: number } | null>(null);
+
+  useEffect(() => {
+    displayedHandRef.current = displayedHand;
+  }, [displayedHand]);
+
+  // Reveal newly drawn cards ONE AT A TIME every 320ms instead of dumping all at once.
+  useEffect(() => {
+    if (handRevealTimerRef.current !== null) {
+      window.clearTimeout(handRevealTimerRef.current);
+      handRevealTimerRef.current = null;
+    }
+
+    const current = displayedHandRef.current;
+    const next = snapshot.hand;
+    const nextIds = new Set(next.map(card => card.id));
+    const currentIds = new Set(current.map(card => card.id));
+
+    // Drop any cards that were played or swapped immediately.
+    const kept = current.filter(card => nextIds.has(card.id));
+    const added = next.filter(card => !currentIds.has(card.id));
+
+    // Sync immediately on initial load, empty hand, round reset, or full hand swap.
+    const isWholesaleChange = current.length === 0 || next.length === 0 || kept.length === 0;
+    if (isWholesaleChange || added.length <= 0) {
+      setDisplayedHand(next);
+      return;
+    }
+
+    // Show kept cards immediately, then feed each newly drawn card in one by one.
+    setDisplayedHand(kept);
+    let idx = 0;
+    const revealNext = () => {
+      if (idx >= added.length) {
+        handRevealTimerRef.current = null;
+        return;
+      }
+      const nextCard = added[idx];
+      idx += 1;
+      setDisplayedHand(prev => (prev.some(c => c.id === nextCard.id) ? prev : [...prev, nextCard]));
+      if (idx < added.length) {
+        handRevealTimerRef.current = window.setTimeout(revealNext, 320);
+      } else {
+        handRevealTimerRef.current = null;
+      }
+    };
+    handRevealTimerRef.current = window.setTimeout(revealNext, 120);
+
+    return () => {
+      if (handRevealTimerRef.current !== null) {
+        window.clearTimeout(handRevealTimerRef.current);
+        handRevealTimerRef.current = null;
+      }
+    };
+  }, [snapshot.hand]);
 
   useEffect(() => {
     if (!game?.wia) { setSecondsLeft(0); return; }
@@ -1091,14 +1148,14 @@ function RoomScreen({
       }
     }
 
-    // Spawn flying card backs from the top-right draw pile to every player who drew.
+    // Spawn flying card backs from the top-right draw pile to every player who drew (1 at a time, 320ms apart).
     const newlyFlying: Array<{ id: number; toLeftPct: number; toTopPct: number; delayMs: number }> = [];
     for (const player of game.players) {
       const prevCount = prevCounts[player.id];
       if (prevCount === undefined || player.cardCount <= prevCount) continue;
-      const gained = Math.min(10, player.cardCount - prevCount);
+      const gained = Math.min(12, player.cardCount - prevCount);
       let toLeftPct = 50;
-      let toTopPct = 104;
+      let toTopPct = 94;
       if (player.id !== myId) {
         const oppIdx = opponents.findIndex(item => item.id === player.id);
         if (oppIdx >= 0 && useArcSeating) {
@@ -1107,7 +1164,7 @@ function RoomScreen({
           toTopPct = seat.topPct;
         } else {
           toLeftPct = 28;
-          toTopPct = 8;
+          toTopPct = 14;
         }
       }
       for (let i = 0; i < gained; i += 1) {
@@ -1116,7 +1173,7 @@ function RoomScreen({
           id: drawAnimIdRef.current,
           toLeftPct,
           toTopPct,
-          delayMs: i * 180,
+          delayMs: i * 320,
         });
       }
     }
@@ -1126,7 +1183,7 @@ function RoomScreen({
       setFlyingDraws(current => [...current, ...newlyFlying]);
       window.setTimeout(() => {
         setFlyingDraws(current => current.filter(item => !addedIds.has(item.id)));
-      }, 1_000 + maxDelay + 180);
+      }, 1_000 + maxDelay + 240);
     }
 
     const updatedCounts: Record<string, number> = {};
@@ -1136,7 +1193,7 @@ function RoomScreen({
   }, [game?.topCard?.id, game?.lastPlayedBy, game?.players, game?.lastEvent, myId, opponents, useArcSeating]);
 
   // Keep hand pagination clamped when cards are played/drawn or screen size changes.
-  const totalPages = Math.max(1, Math.ceil(hand.length / maxVisible));
+  const totalPages = Math.max(1, Math.ceil(displayedHand.length / maxVisible));
   useEffect(() => {
     setHandPage(prev => Math.min(prev, totalPages - 1));
   }, [totalPages]);
@@ -1185,10 +1242,10 @@ function RoomScreen({
   const background = backgroundStyle(game.background);
 
   const startIndex = handPage * maxVisible;
-  const endIndex = Math.min(hand.length, startIndex + maxVisible);
-  const visibleCards = hand.slice(startIndex, endIndex);
+  const endIndex = Math.min(displayedHand.length, startIndex + maxVisible);
+  const visibleCards = displayedHand.slice(startIndex, endIndex);
   const leftHiddenCount = startIndex;
-  const rightHiddenCount = hand.length - endIndex;
+  const rightHiddenCount = displayedHand.length - endIndex;
 
   const selectedCard = selectedCardId ? hand.find(card => card.id === selectedCardId) ?? null : null;
   const canPlaySelected = Boolean(selectedCard && canPlay(selectedCard, game, hand, myTurn, myId) && !finished);
@@ -1730,7 +1787,7 @@ function RoomScreen({
           <div className={`your-hand-area ${myTurn && !finished ? 'your-turn' : ''}`}>
             <div className="hand-meta-row">
               <span className="hand-count-label">
-                {hand.length} card{hand.length === 1 ? '' : 's'}
+                {displayedHand.length} card{displayedHand.length === 1 ? '' : 's'}
                 {totalPages > 1 ? ` · showing ${startIndex + 1}–${endIndex}` : ''}
               </span>
               {myTurn && !finished ? (
@@ -1783,7 +1840,7 @@ function RoomScreen({
                     </div>
                   );
                 })}
-                {hand.length === 0 && <span className="empty-hand">No cards in hand.</span>}
+                {displayedHand.length === 0 && <span className="empty-hand">No cards in hand.</span>}
               </div>
 
               {rightHiddenCount > 0 && (
