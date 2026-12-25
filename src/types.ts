@@ -12,10 +12,12 @@ export interface Card {
 
 export type StackingRule = 'same-number-or-color' | 'none' | 'unrestricted';
 export type LastCardRule = 'number' | 'utility' | 'any';
+export type DrawMode = 'draw-1' | 'match-color' | 'until-playable';
 
 export interface GameSettings {
   stacking: StackingRule;
   lastCard: LastCardRule;
+  drawMode: DrawMode;
   wiaSeconds: 2 | 3 | 4 | 5;
   startingHand: number;
 }
@@ -39,6 +41,13 @@ export interface WiaChallenge {
   deadline: number;
 }
 
+export interface WiaOutcome {
+  kind: 'saved' | 'caught' | 'missed';
+  targetName: string;
+  catcherName?: string;
+  at: number;
+}
+
 export interface PublicGameState {
   roomId: string;
   hostId: string;
@@ -49,12 +58,16 @@ export interface PublicGameState {
   currentPlayerId: string | null;
   direction: 1 | -1;
   topCard: Card | null;
+  previousCard: Card | null;
+  lastPlayedBy: string | null;
+  previousPlayedBy: string | null;
   activeColor: NormalColor | null;
   pendingDraw: number;
   drawPileCount: number;
   discardPileCount: number;
   phase: 'turn' | 'wia';
   wia: WiaChallenge | null;
+  wiaOutcome: WiaOutcome | null;
   winnerId: string | null;
   hasDrawnThisTurn: boolean;
   lastEvent: string;

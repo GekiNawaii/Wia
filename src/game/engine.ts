@@ -9,6 +9,7 @@ import type {
   PublicGameState,
   PublicPlayer,
   RoomBackground,
+  WiaOutcome,
 } from '../types';
 
 const COLORS: NormalColor[] = ['red', 'yellow', 'green', 'blue'];
@@ -18,6 +19,7 @@ const DRAW_FACES: CardFace[] = ['draw2', 'wild4'];
 export const DEFAULT_SETTINGS: GameSettings = {
   stacking: 'same-number-or-color',
   lastCard: 'number',
+  drawMode: 'draw-1',
   wiaSeconds: 3,
   startingHand: 7,
 };
@@ -68,6 +70,9 @@ export interface PersistedEngineState {
   pendingAdvanceSteps: number;
   hasDrawnThisTurn: boolean;
   winnerId: string | null;
+  lastPlayedBy?: string | null;
+  previousPlayedBy?: string | null;
+  wiaOutcome?: WiaOutcome | null;
   lastEvent: string;
   version: number;
   deckPackCount: number;
@@ -131,15 +136,22 @@ function cleanSettings(settings: Partial<GameSettings>): GameSettings {
       : 'same-number-or-color';
   const lastCard: GameSettings['lastCard'] =
     settings.lastCard === 'utility' || settings.lastCard === 'any' ? settings.lastCard : 'number';
+  const drawMode: GameSettings['drawMode'] =
+    settings.drawMode === 'match-color' || settings.drawMode === 'until-playable'
+      ? settings.drawMode
+      : 'draw-1';
   const rawSeconds = Number(settings.wiaSeconds ?? 3);
   const wiaSeconds = ([2, 3, 4, 5].includes(rawSeconds) ? rawSeconds : 3) as GameSettings['wiaSeconds'];
   return {
     stacking,
     lastCard,
+    drawMode,
     wiaSeconds,
     startingHand: Math.min(12, Math.max(3, Number(settings.startingHand ?? 7))),
   };
 }
+
+const MAX_BG_DATA_URL_LENGTH = 350_000;
 
 function cleanBackground(background: RoomBackground): RoomBackground {
   if (background.type === 'color') {
@@ -147,8 +159,12 @@ function cleanBackground(background: RoomBackground): RoomBackground {
     return { type: 'color', value };
   }
   if (background.type === 'image') {
+    const raw = String(background.value ?? '').trim();
+    if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(raw) && raw.length <= MAX_BG_DATA_URL_LENGTH) {
+      return { type: 'image', value: raw };
+    }
     try {
-      const url = new URL(background.value);
+      const url = new URL(raw);
       if (url.protocol === 'https:' || url.protocol === 'http:') return { type: 'image', value: url.href };
     } catch {
       // Fall through to the default gradient.
@@ -177,6 +193,9 @@ export class GameEngine {
   private pendingAdvanceSteps = 1;
   private hasDrawnThisTurn = false;
   private winnerId: string | null = null;
+  private lastPlayedBy: string | null = null;
+  private previousPlayedBy: string | null = null;
+  private wiaOutcome: WiaOutcome | null = null;
   private lastEvent: string;
   private version = 1;
   private deckPackCount = 0;
@@ -223,6 +242,9 @@ export class GameEngine {
       pendingAdvanceSteps: this.pendingAdvanceSteps,
       hasDrawnThisTurn: this.hasDrawnThisTurn,
       winnerId: this.winnerId,
+      lastPlayedBy: this.lastPlayedBy,
+      previousPlayedBy: this.previousPlayedBy,
+      wiaOutcome: this.wiaOutcome ? { ...this.wiaOutcome } : null,
       lastEvent: this.lastEvent,
       version: this.version,
       deckPackCount: this.deckPackCount,
@@ -271,6 +293,9 @@ export class GameEngine {
     engine.pendingAdvanceSteps = Math.max(1, Number(saved.pendingAdvanceSteps) || 1);
     engine.hasDrawnThisTurn = Boolean(saved.hasDrawnThisTurn);
     engine.winnerId = saved.winnerId ?? null;
+    engine.lastPlayedBy = saved.lastPlayedBy ?? null;
+    engine.previousPlayedBy = saved.previousPlayedBy ?? null;
+    engine.wiaOutcome = saved.wiaOutcome ? { ...saved.wiaOutcome } : null;
     engine.deckPackCount = Math.max(0, Number(saved.deckPackCount) || 0);
     engine.version = (Number(saved.version) || 1) + 1;
     engine.lastEvent = 'Host reconnected and restored the room.';
@@ -345,7 +370,10 @@ export class GameEngine {
     this.activeColor = null;
     this.phase = 'turn';
     this.wia = null;
+    this.wiaOutcome = null;
     this.winnerId = null;
+    this.lastPlayedBy = null;
+    this.previousPlayedBy = null;
     this.hasDrawnThisTurn = false;
     this.deckPackCount = Math.max(1, Math.ceil((activePlayers.length * this.settings.startingHand + 28) / 108));
     this.deck = shuffle(Array.from({ length: this.deckPackCount }, (_, i) => createDeck(i + 1)).flat());
@@ -400,8 +428,11 @@ export class GameEngine {
         this.status = 'lobby';
         this.phase = 'turn';
         this.wia = null;
+        this.wiaOutcome = null;
         this.pendingDraw = 0;
         this.winnerId = null;
+        this.lastPlayedBy = null;
+        this.previousPlayedBy = null;
         this.deck = [];
         this.discard = [];
         this.turnIndex = 0;
@@ -420,8 +451,10 @@ export class GameEngine {
       return { result: { ok: false, error: 'The Wia window is still open.' }, changedHands: [], wiaStarted: false };
     }
     const targetId = this.wia.playerId;
+    const targetName = this.players.get(targetId)?.name ?? 'The player';
     this.drawIntoHand(targetId, 2);
-    this.finishWia(`${this.players.get(targetId)?.name ?? 'The player'} missed Wia and drew 2 cards.`);
+    this.wiaOutcome = { kind: 'missed', targetName, at: Date.now() };
+    this.finishWia(`${targetName} missed Wia and drew 2 cards.`);
     return { result: { ok: true }, changedHands: [targetId], wiaStarted: false };
   }
 
@@ -445,12 +478,16 @@ export class GameEngine {
       currentPlayerId: this.status === 'playing' ? currentId : null,
       direction: this.direction,
       topCard: this.discard.at(-1) ?? null,
+      previousCard: this.discard.length >= 2 ? this.discard[this.discard.length - 2] : null,
+      lastPlayedBy: this.lastPlayedBy,
+      previousPlayedBy: this.previousPlayedBy,
       activeColor: this.activeColor,
       pendingDraw: this.pendingDraw,
       drawPileCount: this.deck.length,
       discardPileCount: this.discard.length,
       phase: this.phase,
       wia: this.wia ? { playerId: this.wia.playerId, deadline: this.wia.deadline } : null,
+      wiaOutcome: this.wiaOutcome ? { ...this.wiaOutcome } : null,
       winnerId: this.winnerId,
       hasDrawnThisTurn: this.hasDrawnThisTurn,
       lastEvent: this.lastEvent,
@@ -489,6 +526,8 @@ export class GameEngine {
     const wasStacking = this.pendingDraw > 0;
     hand.splice(cardIndex, 1);
     this.discard.push(card);
+    this.previousPlayedBy = this.lastPlayedBy;
+    this.lastPlayedBy = actorId;
     this.activeColor = (card.face === 'wild' || card.face === 'wild4')
       ? chosenColor!
       : card.color as NormalColor;
@@ -533,18 +572,46 @@ export class GameEngine {
     if (this.phase !== 'turn') return fail('Wait until the Wia challenge is resolved.');
     if (this.currentPlayerId() !== actorId) return fail('It is not your turn.');
 
-    let count = 1;
+    const name = this.players.get(actorId)?.name ?? 'A player';
     if (this.pendingDraw > 0) {
-      count = this.pendingDraw;
+      const count = this.pendingDraw;
       this.pendingDraw = 0;
-    } else if (this.hasDrawnThisTurn) {
+      this.drawIntoHand(actorId, count);
+      this.hasDrawnThisTurn = true;
+      this.touch(`${name} drew ${count} card${count === 1 ? '' : 's'} and kept their turn.`);
+      return { result: { ok: true, hand: this.getHand(actorId) }, changedHands: [actorId], wiaStarted: false };
+    }
+
+    if (this.hasDrawnThisTurn) {
       return fail('You have already drawn this turn. Play a card or end your turn.');
     }
 
-    this.drawIntoHand(actorId, count);
+    let drawn = 0;
+    if (this.settings.drawMode === 'draw-1') {
+      this.drawIntoHand(actorId, 1);
+      drawn = 1;
+      this.touch(`${name} drew 1 card and kept their turn.`);
+    } else {
+      const hand = (this.hands[actorId] ??= []);
+      const maxDraw = 60;
+      while (drawn < maxDraw) {
+        this.ensureDeck(1);
+        const card = this.deck.pop();
+        if (!card) break;
+        hand.push(card);
+        drawn += 1;
+        const eligible = this.settings.drawMode === 'match-color'
+          ? (card.color === 'wild' || card.color === this.activeColor)
+          : this.canPlayNormally(card);
+        if (eligible) break;
+      }
+      const reason = this.settings.drawMode === 'match-color'
+        ? `until matching ${this.activeColor ?? 'a color'}`
+        : 'until finding a playable card';
+      this.touch(`${name} drew ${drawn} card${drawn === 1 ? '' : 's'} ${reason} and kept their turn.`);
+    }
+
     this.hasDrawnThisTurn = true;
-    const name = this.players.get(actorId)?.name ?? 'A player';
-    this.touch(`${name} drew ${count} card${count === 1 ? '' : 's'} and kept their turn.`);
     return { result: { ok: true, hand: this.getHand(actorId) }, changedHands: [actorId], wiaStarted: false };
   }
 
@@ -568,15 +635,19 @@ export class GameEngine {
     }
 
     const targetId = this.wia.playerId;
+    const targetName = this.players.get(targetId)?.name ?? 'Player';
     if (action === 'call') {
       if (actorId !== targetId) return fail('Only the player with one card can call Wia.');
-      this.finishWia(`${this.players.get(targetId)?.name ?? 'Player'} called Wia in time!`);
+      this.wiaOutcome = { kind: 'saved', targetName, at: Date.now() };
+      this.finishWia(`${targetName} called Wia in time!`);
       return { result: { ok: true }, changedHands: [], wiaStarted: false };
     }
 
     if (actorId === targetId) return fail('You cannot catch your own Wia.');
+    const catcherName = this.players.get(actorId)?.name ?? 'A player';
     this.drawIntoHand(targetId, 2);
-    this.finishWia(`${this.players.get(actorId)?.name ?? 'A player'} caught Wia — ${this.players.get(targetId)?.name ?? 'the player'} drew 2 cards.`);
+    this.wiaOutcome = { kind: 'caught', targetName, catcherName, at: Date.now() };
+    this.finishWia(`${catcherName} caught Wia — ${targetName} drew 2 cards.`);
     return { result: { ok: true }, changedHands: [targetId], wiaStarted: false };
   }
 

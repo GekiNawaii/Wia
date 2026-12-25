@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type CSSProperties } from 'react';
 import {
   AlertCircle, ArrowDownToLine, ArrowLeft, ArrowRight, Check, CheckCircle2,
   CircleHelp, Clock3, Copy, Crown, DoorOpen,
   Images, Link2, LoaderCircle, Palette, Paintbrush2, Play, Plus, RotateCcw,
-  Settings2, ShieldCheck, Shuffle, Sparkles, Trophy, Users, Wifi, WifiOff, X,
+  Settings2, ShieldCheck, Shuffle, Sparkles, Trophy, Upload, Users, Wifi, WifiOff, X,
 } from 'lucide-react';
 import { CardBack, CardView } from './components/CardView';
 import { DEFAULT_BACKGROUND, DEFAULT_SETTINGS } from './game/engine';
@@ -17,8 +17,8 @@ import {
   readSavedPlayerName,
 } from './lib/p2p';
 import type {
-  Card, GameSettings, LastCardRule, NormalColor,
-  PublicGameState, PublicPlayer, RoomBackground, StackingRule,
+  Card, DrawMode, GameSettings, LastCardRule, NormalColor,
+  PublicGameState, PublicPlayer, RoomBackground, StackingRule, WiaOutcome,
 } from './types';
 
 function useGameStore() {
@@ -61,16 +61,70 @@ function useHoverCapable(): boolean {
 }
 
 function backgroundStyle(background: RoomBackground): CSSProperties {
-  if (background.type === 'color') return { backgroundColor: background.value };
+  if (background.type === 'color') {
+    return { backgroundColor: background.value, backgroundImage: 'none' };
+  }
   if (background.type === 'image') {
-    return {
-      backgroundColor: '#14243c',
-      backgroundImage: `linear-gradient(180deg, rgba(5, 10, 22, .38), rgba(5, 10, 22, .76)), url("${background.value}")`,
-      backgroundSize: 'cover',
-      backgroundPosition: 'center',
-    };
+    // The image itself renders via <img referrerPolicy="no-referrer" /> for reliable hotlink loading.
+    return { backgroundColor: '#101b2e', backgroundImage: 'none' };
   }
   return { backgroundImage: background.value };
+}
+
+function isValidImageBackground(raw: string): boolean {
+  const value = raw.trim();
+  if (!value) return false;
+  if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(value)) {
+    return value.length <= 350_000;
+  }
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' || url.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function compressImageFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      reject(new Error('Please choose an image file (JPG, PNG, WebP, or GIF).'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read that file.'));
+    reader.onload = () => {
+      const src = String(reader.result ?? '');
+      const img = new Image();
+      img.onerror = () => reject(new Error('That image could not be decoded.'));
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Browser canvas is unavailable.'));
+          return;
+        }
+        const maxSideOptions = [1280, 1024, 800, 640];
+        const qualityOptions = [0.76, 0.62, 0.48];
+        for (const maxSide of maxSideOptions) {
+          const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          for (const quality of qualityOptions) {
+            const dataUrl = canvas.toDataURL('image/jpeg', quality);
+            if (dataUrl.length <= 320_000) {
+              resolve(dataUrl);
+              return;
+            }
+          }
+        }
+        reject(new Error('That image is too large even after compression. Try a smaller photo.'));
+      };
+      img.src = src;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 function isNumberCard(card: Card): boolean {
@@ -127,6 +181,37 @@ function computeSeat(index: number, count: number): SeatCoords {
   };
 }
 
+function getSeatTiltDeg(
+  playerId: string | null | undefined,
+  myId: string,
+  opponents: PublicPlayer[],
+  useArcSeating: boolean,
+): number {
+  if (!playerId) return 0;
+  if (playerId === myId) return 2;
+  const oppIdx = opponents.findIndex(player => player.id === playerId);
+  if (oppIdx < 0) return 0;
+  if (useArcSeating) {
+    const seat = computeSeat(oppIdx, opponents.length);
+    return Math.max(-34, Math.min(34, Math.round(((seat.leftPct - 50) / 40) * 30)));
+  }
+  const t = opponents.length <= 1 ? 0.5 : oppIdx / (opponents.length - 1);
+  return Math.round((t - 0.5) * 44);
+}
+
+function drawModeLabel(mode: DrawMode): string {
+  if (mode === 'match-color') return 'Draw until match color';
+  if (mode === 'until-playable') return 'Draw until playable card';
+  return 'Draw 1';
+}
+
+function drawButtonLabel(mode: DrawMode, pendingDraw: number): string {
+  if (pendingDraw > 0) return `Draw +${pendingDraw}`;
+  if (mode === 'match-color') return 'Draw to match';
+  if (mode === 'until-playable') return 'Draw playable';
+  return 'Draw 1';
+}
+
 function RuleFields({
   settings,
   disabled,
@@ -155,6 +240,14 @@ function RuleFields({
       </select>
       <p className="field-hint">Utility means every non-number card, including Wild and +4.</p>
 
+      <label className="field-label" htmlFor="draw-mode-rule">DRAW RULE</label>
+      <select id="draw-mode-rule" value={settings.drawMode} disabled={disabled} onChange={event => change('drawMode', event.target.value as DrawMode)}>
+        <option value="draw-1">Draw 1</option>
+        <option value="match-color">Draw until match color</option>
+        <option value="until-playable">Draw until playable card</option>
+      </select>
+      <p className="field-hint">Wild / +4 (no color) count as eligible. Colored utility cards must still match color.</p>
+
       <label className="field-label" htmlFor="wia-time">WIA REACTION WINDOW</label>
       <select id="wia-time" value={settings.wiaSeconds} disabled={disabled} onChange={event => change('wiaSeconds', Number(event.target.value) as GameSettings['wiaSeconds'])}>
         <option value={2}>2 seconds</option>
@@ -181,22 +274,47 @@ function BackgroundEditor({
   const [imageUrl, setImageUrl] = useState(value.type === 'image' ? value.value : '');
   const [gradient, setGradient] = useState(value.type === 'gradient' ? value.value : DEFAULT_BACKGROUND.value);
   const [error, setError] = useState('');
+  const [loadingFile, setLoadingFile] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setPreviewFailed(false);
+  }, [imageUrl]);
+
+  async function onPickFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setError('');
+    setLoadingFile(true);
+    try {
+      const dataUrl = await compressImageFile(file);
+      setImageUrl(dataUrl);
+      setPreviewFailed(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load that image file.');
+    } finally {
+      setLoadingFile(false);
+    }
+  }
 
   function apply() {
     if (type === 'image') {
-      try {
-        const url = new URL(imageUrl.trim());
-        if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error();
-        onApply({ type, value: url.href });
-        onClose();
-      } catch {
-        setError('Enter a valid http:// or https:// image URL.');
+      const trimmed = imageUrl.trim();
+      if (!isValidImageBackground(trimmed)) {
+        setError('Enter a valid http:// or https:// image URL, or browse a local image file.');
+        return;
       }
+      onApply({ type, value: trimmed });
+      onClose();
       return;
     }
     onApply(type === 'color' ? { type, value: color } : { type, value: gradient });
     onClose();
   }
+
+  const isDataUrl = imageUrl.startsWith('data:image/');
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
@@ -208,7 +326,7 @@ function BackgroundEditor({
         <div className="theme-tabs">
           <button className={type === 'gradient' ? 'active' : ''} onClick={() => setType('gradient')}><Sparkles size={15} /> Gradient</button>
           <button className={type === 'color' ? 'active' : ''} onClick={() => setType('color')}><Palette size={15} /> Solid color</button>
-          <button className={type === 'image' ? 'active' : ''} onClick={() => setType('image')}><Images size={15} /> Image URL</button>
+          <button className={type === 'image' ? 'active' : ''} onClick={() => setType('image')}><Images size={15} /> Image</button>
         </div>
         {type === 'gradient' && (
           <div className="gradient-choices">
@@ -232,9 +350,56 @@ function BackgroundEditor({
         )}
         {type === 'image' && (
           <div className="image-url-field">
-            <label className="field-label" htmlFor="room-image-url">IMAGE LINK</label>
-            <input id="room-image-url" type="url" placeholder="https://example.com/background.jpg" value={imageUrl} onChange={event => setImageUrl(event.target.value)} />
-            <p className="field-hint">Use a direct image URL. Everyone's browser loads it from the image host.</p>
+            <label className="field-label" htmlFor="room-image-url">IMAGE LINK OR LOCAL FILE</label>
+            <input
+              id="room-image-url"
+              type="url"
+              placeholder="https://example.com/background.jpg"
+              value={isDataUrl ? '' : imageUrl}
+              onChange={event => { setError(''); setImageUrl(event.target.value); }}
+            />
+            <div className="file-upload-row">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                className="sr-only"
+                onChange={event => void onPickFile(event)}
+              />
+              <button
+                type="button"
+                className="button-secondary file-browse-button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={loadingFile}
+              >
+                {loadingFile ? <LoaderCircle className="spin" size={15} /> : <Upload size={15} />}
+                {loadingFile ? 'Optimizing…' : 'Browse local file'}
+              </button>
+              {imageUrl && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => { setImageUrl(''); setPreviewFailed(false); setError(''); }}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            {imageUrl && isValidImageBackground(imageUrl) && !previewFailed && (
+              <div className="bg-preview-box">
+                <img
+                  src={imageUrl}
+                  alt="Background preview"
+                  referrerPolicy="no-referrer"
+                  onError={() => setPreviewFailed(true)}
+                />
+                {isDataUrl && <span className="bg-preview-tag">Local image ready (shared with room)</span>}
+              </div>
+            )}
+            {previewFailed && (
+              <p className="inline-error"><AlertCircle size={15} />That link could not load an image. Use a direct image URL (ending in .jpg/.png/.webp) or browse a local file.</p>
+            )}
+            <p className="field-hint">Local images are resized automatically so everyone in the room sees them.</p>
           </div>
         )}
         {error && <p className="inline-error"><AlertCircle size={15} />{error}</p>}
@@ -255,11 +420,14 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [stacking, setStacking] = useState<GameSettings['stacking']>(DEFAULT_SETTINGS.stacking);
   const [lastCard, setLastCard] = useState<GameSettings['lastCard']>(DEFAULT_SETTINGS.lastCard);
+  const [drawMode, setDrawMode] = useState<GameSettings['drawMode']>(DEFAULT_SETTINGS.drawMode);
   const [wiaSeconds, setWiaSeconds] = useState<GameSettings['wiaSeconds']>(DEFAULT_SETTINGS.wiaSeconds);
   const [backgroundType, setBackgroundType] = useState<RoomBackground['type']>('gradient');
   const [backgroundColor, setBackgroundColor] = useState('#172c45');
   const [backgroundUrl, setBackgroundUrl] = useState('');
+  const [loadingBgFile, setLoadingBgFile] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
+  const homeFileRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const invite = window.location.hash.replace(/^#/, '');
@@ -280,15 +448,36 @@ export default function App() {
     return DEFAULT_BACKGROUND;
   }, [backgroundType, backgroundColor, backgroundUrl]);
 
+  async function onPickHomeFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setHomeError('');
+    setLoadingBgFile(true);
+    try {
+      const dataUrl = await compressImageFile(file);
+      setBackgroundUrl(dataUrl);
+      setBackgroundType('image');
+    } catch (error) {
+      setHomeError(error instanceof Error ? error.message : 'Could not load that image.');
+    } finally {
+      setLoadingBgFile(false);
+    }
+  }
+
   async function create() {
     setHomeError('');
     if (!name.trim()) { setHomeError('Choose a nickname first.'); return; }
-    if (backgroundType === 'image' && !/^https?:\/\//i.test(backgroundUrl.trim())) { setHomeError('Enter a valid image link, or choose a gradient / color.'); return; }
+    if (backgroundType === 'image' && !isValidImageBackground(backgroundUrl)) {
+      setHomeError('Enter a valid image link, browse a local image, or choose a gradient / color.');
+      return;
+    }
     setBusy(true);
     try {
       const roomId = await gameStore.createRoom(name, {
         stacking,
         lastCard,
+        drawMode,
         wiaSeconds,
         startingHand: 7,
       }, customBackground);
@@ -382,16 +571,42 @@ export default function App() {
               <div className="compact-rule-grid">
                 <div><label className="field-label" htmlFor="home-stacking">STACKING</label><select id="home-stacking" value={stacking} onChange={event => setStacking(event.target.value as StackingRule)}><option value="same-number-or-color">Same number / color</option><option value="none">No stacking</option><option value="unrestricted">No restriction</option></select></div>
                 <div><label className="field-label" htmlFor="home-last-card">FINAL CARD</label><select id="home-last-card" value={lastCard} onChange={event => setLastCard(event.target.value as LastCardRule)}><option value="number">Number only</option><option value="utility">Utility only</option><option value="any">Any card</option></select></div>
+                <div><label className="field-label" htmlFor="home-draw-mode">DRAW RULE</label><select id="home-draw-mode" value={drawMode} onChange={event => setDrawMode(event.target.value as DrawMode)}><option value="draw-1">Draw 1</option><option value="match-color">Until match color</option><option value="until-playable">Until playable</option></select></div>
                 <div><label className="field-label" htmlFor="home-wia">WIA TIMER</label><select id="home-wia" value={wiaSeconds} onChange={event => setWiaSeconds(Number(event.target.value) as GameSettings['wiaSeconds'])}><option value={2}>2 seconds</option><option value={3}>3 seconds</option><option value={4}>4 seconds</option><option value={5}>5 seconds</option></select></div>
               </div>
               <div className="panel-divider"><span>ROOM BACKGROUND</span></div>
               <div className="background-options">
                 <button className={backgroundType === 'gradient' ? 'selected' : ''} onClick={() => setBackgroundType('gradient')}><span className="background-swatch swatch-gradient" />Gradient</button>
                 <button className={backgroundType === 'color' ? 'selected' : ''} onClick={() => setBackgroundType('color')}><span className="background-swatch swatch-color" />Color</button>
-                <button className={backgroundType === 'image' ? 'selected' : ''} onClick={() => setBackgroundType('image')}><span className="background-swatch swatch-image" />Image URL</button>
+                <button className={backgroundType === 'image' ? 'selected' : ''} onClick={() => setBackgroundType('image')}><span className="background-swatch swatch-image" />Image</button>
               </div>
               {backgroundType === 'color' && <div className="home-color-row"><input type="color" value={backgroundColor} onChange={event => setBackgroundColor(event.target.value)} /><span>{backgroundColor.toUpperCase()}</span></div>}
-              {backgroundType === 'image' && <input className="image-input-small" type="url" placeholder="https://example.com/background.jpg" value={backgroundUrl} onChange={event => setBackgroundUrl(event.target.value)} />}
+              {backgroundType === 'image' && (
+                <div className="home-image-picker">
+                  <input
+                    className="image-input-small"
+                    type="url"
+                    placeholder="https://example.com/background.jpg"
+                    value={backgroundUrl.startsWith('data:image/') ? '' : backgroundUrl}
+                    onChange={event => setBackgroundUrl(event.target.value)}
+                  />
+                  <div className="file-upload-row">
+                    <input ref={homeFileRef} type="file" accept="image/*" className="sr-only" onChange={event => void onPickHomeFile(event)} />
+                    <button type="button" className="button-secondary file-browse-button" onClick={() => homeFileRef.current?.click()} disabled={loadingBgFile}>
+                      {loadingBgFile ? <LoaderCircle className="spin" size={14} /> : <Upload size={14} />}
+                      {loadingBgFile ? 'Optimizing…' : 'Browse local file'}
+                    </button>
+                    {backgroundUrl && (
+                      <button type="button" className="text-button" onClick={() => setBackgroundUrl('')}>Clear</button>
+                    )}
+                  </div>
+                  {backgroundUrl && isValidImageBackground(backgroundUrl) && (
+                    <div className="bg-preview-box bg-preview-compact">
+                      <img src={backgroundUrl} alt="Selected background" referrerPolicy="no-referrer" />
+                    </div>
+                  )}
+                </div>
+              )}
               <button className="button-primary create-room-button" onClick={create} disabled={busy}>{busy ? <LoaderCircle className="spin" size={17} /> : <Plus size={17} />}{busy ? 'Creating room…' : 'Create a room'}<ArrowRight size={17} /></button>
               <button className="text-button join-toggle" onClick={() => { setShowJoin(true); setHomeError(''); }}>Already have an invite? Join a room <ArrowRight size={14} /></button>
             </>
@@ -500,9 +715,11 @@ function RoomScreen({
   const [showInvite, setShowInvite] = useState(false);
   const [handPage, setHandPage] = useState(0);
   const [throwOrigin, setThrowOrigin] = useState<{ x: number; y: number }>({ x: 0, y: 120 });
+  const [activeHype, setActiveHype] = useState<WiaOutcome | null>(null);
 
   const prevPlayersRef = useRef<Record<string, number>>({});
   const prevTopCardIdRef = useRef<string | null>(null);
+  const lastOutcomeAtRef = useRef<number>(0);
 
   useEffect(() => {
     if (!game?.wia) { setSecondsLeft(0); return; }
@@ -524,6 +741,20 @@ function RoomScreen({
   );
   const useArcSeating = opponents.length > 0 && opponents.length <= 8;
 
+  // Trigger brief hype overlay when WIA is saved, caught/blocked, or missed.
+  useEffect(() => {
+    const outcome = game?.wiaOutcome;
+    if (!outcome || outcome.at === lastOutcomeAtRef.current) return;
+    if (Date.now() - outcome.at > 6_000) {
+      lastOutcomeAtRef.current = outcome.at;
+      return;
+    }
+    lastOutcomeAtRef.current = outcome.at;
+    setActiveHype(outcome);
+    const timer = window.setTimeout(() => setActiveHype(null), 2_400);
+    return () => window.clearTimeout(timer);
+  }, [game?.wiaOutcome]);
+
   // Detect which seat played the new top card so it flies in from that player's corner.
   useEffect(() => {
     if (!game) return;
@@ -531,9 +762,13 @@ function RoomScreen({
     const nextTopId = game.topCard?.id ?? null;
 
     if (prevTopCardIdRef.current && nextTopId && nextTopId !== prevTopCardIdRef.current) {
-      let actor = game.players.find(
-        player => prevCounts[player.id] !== undefined && player.cardCount < prevCounts[player.id],
-      );
+      const actorId = game.lastPlayedBy;
+      let actor = actorId ? game.players.find(player => player.id === actorId) : undefined;
+      if (!actor) {
+        actor = game.players.find(
+          player => prevCounts[player.id] !== undefined && player.cardCount < prevCounts[player.id],
+        );
+      }
       if (!actor && game.lastEvent) {
         actor = game.players.find(player => game.lastEvent.startsWith(`${player.name} played`));
       }
@@ -556,7 +791,7 @@ function RoomScreen({
     for (const player of game.players) updatedCounts[player.id] = player.cardCount;
     prevPlayersRef.current = updatedCounts;
     prevTopCardIdRef.current = nextTopId;
-  }, [game?.topCard?.id, game?.players, game?.lastEvent, myId, opponents, useArcSeating]);
+  }, [game?.topCard?.id, game?.lastPlayedBy, game?.players, game?.lastEvent, myId, opponents, useArcSeating]);
 
   // Keep hand pagination clamped when cards are played/drawn or screen size changes.
   const totalPages = Math.max(1, Math.ceil(hand.length / maxVisible));
@@ -594,6 +829,9 @@ function RoomScreen({
   const canPlaySelected = Boolean(selectedCard && canPlay(selectedCard, game, hand, myTurn) && !finished);
   const canDrawNow = Boolean(myTurn && game.phase === 'turn' && !finished && (!game.hasDrawnThisTurn || game.pendingDraw > 0));
   const canEndTurn = Boolean(myTurn && game.phase === 'turn' && game.pendingDraw === 0 && !finished);
+  const topTiltDeg = getSeatTiltDeg(game.lastPlayedBy, myId, opponents, useArcSeating);
+  const prevTiltDeg = getSeatTiltDeg(game.previousPlayedBy, myId, opponents, useArcSeating);
+  const drawMode = game.settings.drawMode ?? 'draw-1';
 
   async function copyInvite() {
     try {
@@ -647,6 +885,15 @@ function RoomScreen({
 
   return (
     <main className="room-shell" style={background}>
+      {game.background.type === 'image' && game.background.value && (
+        <img
+          className="room-bg-img"
+          src={game.background.value}
+          alt=""
+          aria-hidden="true"
+          referrerPolicy="no-referrer"
+        />
+      )}
       <div className="room-overlay" />
       <header className="room-header">
         <a className="brand-lockup room-brand" href="#" onClick={event => event.preventDefault()}><span className="brand-mark">W</span><span>wia<span className="brand-period">.</span></span></a>
@@ -714,7 +961,7 @@ function RoomScreen({
             <button className="small-rules-button" onClick={() => setRulesOpen(!rulesOpen)}><CircleHelp size={14} /> Rules</button>
           </div>
 
-          {rulesOpen && <div className="rules-popover"><button className="popover-close" onClick={() => setRulesOpen(false)}><X size={14} /></button><strong>House rules</strong><p>Stacking: {game.settings.stacking === 'none' ? 'Off' : game.settings.stacking === 'unrestricted' ? 'No restriction' : 'Same number or same color'}.</p><p>Final card: {game.settings.lastCard === 'any' ? 'Any card' : game.settings.lastCard === 'number' ? 'Number only' : 'Utility only'}.</p><p>Wia timer: {game.settings.wiaSeconds} seconds.</p></div>}
+          {rulesOpen && <div className="rules-popover"><button className="popover-close" onClick={() => setRulesOpen(false)}><X size={14} /></button><strong>House rules</strong><p>Stacking: {game.settings.stacking === 'none' ? 'Off' : game.settings.stacking === 'unrestricted' ? 'No restriction' : 'Same number or same color'}.</p><p>Final card: {game.settings.lastCard === 'any' ? 'Any card' : game.settings.lastCard === 'number' ? 'Number only' : 'Utility only'}.</p><p>Draw rule: {drawModeLabel(drawMode)}.</p><p>Wia timer: {game.settings.wiaSeconds} seconds.</p></div>}
 
           {!useArcSeating && opponents.length > 0 && (
             <div className="opponents-strip" aria-label="Players in this game">
@@ -769,19 +1016,57 @@ function RoomScreen({
 
             {game.pendingDraw > 0 && <div className="stack-alert"><span className="stack-alert-value">+{game.pendingDraw}</span><span>cards waiting — stack or draw</span></div>}
 
+            {activeHype && (
+              <div className={`wia-hype-overlay hype-${activeHype.kind}`} key={activeHype.at} aria-live="assertive">
+                <div className="wia-hype-ring" aria-hidden="true" />
+                <div className="wia-hype-badge">
+                  <span className="wia-hype-kicker">
+                    {activeHype.kind === 'saved' ? 'SAFE!' : activeHype.kind === 'caught' ? 'BLOCKED!' : 'TOO SLOW!'}
+                  </span>
+                  <strong>
+                    {activeHype.kind === 'saved'
+                      ? 'WIA!'
+                      : activeHype.kind === 'caught'
+                        ? 'CAUGHT! +2'
+                        : 'MISSED! +2'}
+                  </strong>
+                  <span className="wia-hype-sub">
+                    {activeHype.kind === 'saved'
+                      ? `${activeHype.targetName} called Wia in time!`
+                      : activeHype.kind === 'caught'
+                        ? `${activeHype.catcherName ?? 'Someone'} blocked ${activeHype.targetName}!`
+                        : `${activeHype.targetName} forgot to call Wia!`}
+                  </span>
+                </div>
+              </div>
+            )}
+
             <div className="table-center-content">
               <div className="discard-column">
-                <div
-                  className="discard-pile"
-                  key={game.topCard?.id ?? 'empty'}
-                  style={{
-                    '--from-x': `${throwOrigin.x}px`,
-                    '--from-y': `${throwOrigin.y}px`,
-                  } as CSSProperties}
-                >
-                  {game.topCard ? <CardView card={game.topCard} /> : <div className="empty-discard">PLAY<br />HERE</div>}
+                <div className="discard-stack">
+                  {game.previousCard && (
+                    <div
+                      className="previous-card-wrap"
+                      key={`prev-${game.previousCard.id}`}
+                      style={{ '--prev-tilt': `${prevTiltDeg}deg` } as CSSProperties}
+                      title="Previous card played"
+                    >
+                      <CardView card={game.previousCard} />
+                    </div>
+                  )}
+                  <div
+                    className="discard-pile"
+                    key={game.topCard?.id ?? 'empty'}
+                    style={{
+                      '--from-x': `${throwOrigin.x}px`,
+                      '--from-y': `${throwOrigin.y}px`,
+                      '--card-tilt': `${topTiltDeg}deg`,
+                    } as CSSProperties}
+                  >
+                    {game.topCard ? <CardView card={game.topCard} /> : <div className="empty-discard">PLAY<br />HERE</div>}
+                  </div>
                 </div>
-                <span className="pile-label">ON THE TABLE</span>
+                <span className="pile-label">{game.previousCard ? 'PREV · ACTIVE' : 'ON THE TABLE'}</span>
                 {game.activeColor && <span className={`active-color-tag color-tag-${game.activeColor}`}><i /> {game.activeColor.toUpperCase()}</span>}
               </div>
             </div>
@@ -804,7 +1089,7 @@ function RoomScreen({
               onClick={() => gameStore.act({ type: 'DRAW_CARDS' })}
             >
               <ArrowDownToLine size={18} />
-              <span>{game.pendingDraw > 0 ? `Draw +${game.pendingDraw}` : 'Draw card'}</span>
+              <span>{drawButtonLabel(drawMode, game.pendingDraw)}</span>
             </button>
 
             <button
