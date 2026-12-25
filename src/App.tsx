@@ -1306,6 +1306,10 @@ function RoomScreen({
   const selectedCard = selectedCardId ? hand.find(card => card.id === selectedCardId) ?? null : null;
   const canPlaySelected = Boolean(selectedCard && canPlay(selectedCard, game, hand, myTurn, myId) && !finished);
   const canDrawNow = Boolean(myTurn && game.phase === 'turn' && !finished && (!game.hasDrawnThisTurn || game.pendingDraw > 0));
+  const hasPlayableCard = Boolean(
+    myTurn && game.phase === 'turn' && !finished && hand.some(card => canPlay(card, game, hand, myTurn, myId)),
+  );
+  const shouldHighlightDraw = Boolean(canDrawNow && !hasPlayableCard);
   const canEndTurn = Boolean(myTurn && game.phase === 'turn' && game.pendingDraw === 0 && game.hasDrawnThisTurn && !finished);
   const canCallVar = Boolean(
     game.settings.varRule &&
@@ -1817,7 +1821,7 @@ function RoomScreen({
           {/* Big middle-bottom action bar: Draw + Play + reserved WIA/CATCH slot + optional VAR */}
           <div className={`table-action-bar ${game.settings.varRule ? 'has-var-slot' : ''}`}>
             <button
-              className="button-secondary action-pill draw-action"
+              className={`button-secondary action-pill draw-action ${shouldHighlightDraw ? 'is-highlighted' : ''}`}
               disabled={!canDrawNow}
               onClick={() => gameStore.act({ type: 'DRAW_CARDS' })}
             >
