@@ -1060,8 +1060,10 @@ function RoomScreen({
     const kept = current.filter(card => nextIds.has(card.id));
     const added = next.filter(card => !currentIds.has(card.id));
 
-    // Sync immediately on initial load, empty hand, round reset, or full hand swap.
-    const isWholesaleChange = current.length === 0 || next.length === 0 || kept.length === 0;
+    const isHandSwapEvent = Boolean(game && /swapped hands with|rotated all hands/i.test(game.lastEvent));
+
+    // Sync immediately on initial load, empty hand, round reset, handswap, or full hand change.
+    const isWholesaleChange = isHandSwapEvent || current.length === 0 || next.length === 0 || kept.length === 0;
     if (isWholesaleChange || added.length === 0) {
       setDisplayedHand(next);
       return;
@@ -1171,30 +1173,33 @@ function RoomScreen({
       }
     }
 
-    // Spawn flying card backs for OPPONENTS (your own draws are driven in exact sync by the hand queue above).
+    // Spawn flying card backs for OPPONENTS only when cards are drawn from the pile (skip Handswap 7 / 0).
+    const isHandSwapEvent = /swapped hands with|rotated all hands/i.test(game.lastEvent);
     const newlyFlying: Array<{ id: number; toLeftPct: number; toTopPct: number; delayMs: number; durationMs: number }> = [];
-    for (const player of game.players) {
-      if (player.id === myId) continue;
-      const prevCount = prevCounts[player.id];
-      if (prevCount === undefined || player.cardCount <= prevCount) continue;
-      const totalGained = player.cardCount - prevCount;
-      const gained = Math.min(12, totalGained);
-      const isFirstHandDeal = prevCount === 0;
-      const stepMs = isFirstHandDeal ? 320 : getDrawStepMs(totalGained);
-      const staggerMs = isFirstHandDeal ? 90 : stepMs;
-      const oppIdx = opponents.findIndex(item => item.id === player.id);
-      const seat = oppIdx >= 0 && useArcSeating
-        ? computeSeat(oppIdx, opponents.length)
-        : { leftPct: 28, topPct: 14 };
-      for (let i = 0; i < gained; i += 1) {
-        drawAnimIdRef.current += 1;
-        newlyFlying.push({
-          id: drawAnimIdRef.current,
-          toLeftPct: seat.leftPct,
-          toTopPct: seat.topPct,
-          delayMs: i * staggerMs,
-          durationMs: stepMs,
-        });
+    if (!isHandSwapEvent) {
+      for (const player of game.players) {
+        if (player.id === myId) continue;
+        const prevCount = prevCounts[player.id];
+        if (prevCount === undefined || player.cardCount <= prevCount) continue;
+        const totalGained = player.cardCount - prevCount;
+        const gained = Math.min(12, totalGained);
+        const isFirstHandDeal = prevCount === 0;
+        const stepMs = isFirstHandDeal ? 320 : getDrawStepMs(totalGained);
+        const staggerMs = isFirstHandDeal ? 90 : stepMs;
+        const oppIdx = opponents.findIndex(item => item.id === player.id);
+        const seat = oppIdx >= 0 && useArcSeating
+          ? computeSeat(oppIdx, opponents.length)
+          : { leftPct: 28, topPct: 14 };
+        for (let i = 0; i < gained; i += 1) {
+          drawAnimIdRef.current += 1;
+          newlyFlying.push({
+            id: drawAnimIdRef.current,
+            toLeftPct: seat.leftPct,
+            toTopPct: seat.topPct,
+            delayMs: i * staggerMs,
+            durationMs: stepMs,
+          });
+        }
       }
     }
     if (newlyFlying.length > 0) {
