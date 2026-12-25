@@ -58,6 +58,7 @@ export interface VarChallenge {
   challengerName: string;
   targetId: string;
   targetName: string;
+  againstLabel?: string;
   hasPlayable: boolean;
   penalty: number;
   startedAt: number;

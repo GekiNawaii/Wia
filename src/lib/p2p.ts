@@ -693,7 +693,7 @@ export class WiaFirebaseStore {
         ? game.noUEffect?.resolveAt
         : null;
     if (!resolveAt) return;
-    const wait = Math.max(0, resolveAt - Date.now()) + 40;
+    const wait = Math.max(0, resolveAt - Date.now()) + 220;
     this.phaseTimer = window.setTimeout(() => this.flushHostPhaseTimeout(), wait);
   }
 

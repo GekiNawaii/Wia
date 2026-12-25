@@ -484,7 +484,8 @@ button.game-card { cursor: pointer; }
 .var-callout-badge { position: absolute; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 10px; padding: 10px 16px; border: 2px solid #96c5ff; border-radius: 14px; color: #fff; background: linear-gradient(135deg, #1d4ed8, #0f2557); box-shadow: 0 0 36px rgba(60,130,255,.78); animation: var-call-pop 1s cubic-bezier(.18, .9, .3, 1) both; white-space: nowrap; }
 .var-card-chip { padding: 4px 8px; border-radius: 7px; color: #0b1936; background: #fff; font: 900 14px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .1em; }
 .var-callout-badge strong { font: 800 15px 'Arial', sans-serif; }
-.var-shuffle-box { display: grid; justify-items: center; gap: 12px; text-align: center; padding: 18px 26px; border: 1px solid rgba(140,194,255,.4); border-radius: 16px; background: rgba(10,20,38,.9); box-shadow: 0 18px 50px rgba(0,0,0,.45); }
+.var-shuffle-box { display: grid; justify-items: center; gap: 12px; text-align: center; padding: 18px 26px; border: 1px solid rgba(140,194,255,.4); border-radius: 16px; background: rgba(10,20,38,.92); box-shadow: 0 18px 50px rgba(0,0,0,.45); }
+.var-shuffle-positioned { position: absolute; transform: translate(-50%, -50%); animation: var-shuffle-in .28s cubic-bezier(.18, .9, .3, 1) both; }
 .var-shuffle-box strong { color: #fff; font: 800 16px 'Arial', sans-serif; }
 .var-shuffle-box span { color: #9ab3d4; font: 600 11px 'Arial', sans-serif; }
 .var-shuffle-fan { position: relative; width: 120px; height: 78px; }
@@ -512,6 +513,10 @@ button.game-card { cursor: pointer; }
   28% { opacity: 1; transform: translate(-50%, -50%) scale(1.15); }
   82% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
   100% { opacity: 0; transform: translate(-50%, -50%) scale(1.12); }
+}
+@keyframes var-shuffle-in {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(.82); }
+  100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 }
 @keyframes var-shuffle-1 { 0%, 100% { transform: translateX(-28px) rotate(-16deg); } 50% { transform: translateX(26px) rotate(12deg); } }
 @keyframes var-shuffle-2 { 0%, 100% { transform: translateX(28px) rotate(16deg); } 50% { transform: translateX(-24px) rotate(-14deg); } }

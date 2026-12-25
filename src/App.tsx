@@ -1023,6 +1023,7 @@ function RoomScreen({
   const prevTopCardIdRef = useRef<string | null>(null);
   const lastOutcomeAtRef = useRef<number>(0);
   const drawAnimIdRef = useRef<number>(0);
+  const varLocalStartRef = useRef<{ key: number; localStart: number } | null>(null);
 
   useEffect(() => {
     if (!game?.wia) { setSecondsLeft(0); return; }
@@ -1140,18 +1141,26 @@ function RoomScreen({
     setHandPage(prev => Math.min(prev, totalPages - 1));
   }, [totalPages]);
 
-  // Drive the 3-stage VAR animation: 0–1s callout, 1–3s shuffle, 3–5s result tick/cross.
+  // Drive the 3-stage VAR animation using LOCAL elapsed time (immune to clock skew across devices):
+  // 0–1s callout at caller's seat, 1–3s shuffle at target's seat, 3–5s global green ✓ / red ✕.
   useEffect(() => {
     const vc = game?.varChallenge;
-    if (!vc || game?.phase !== 'var') return;
+    if (!vc || game?.phase !== 'var') {
+      varLocalStartRef.current = null;
+      return;
+    }
+    if (!varLocalStartRef.current || varLocalStartRef.current.key !== vc.startedAt) {
+      varLocalStartRef.current = { key: vc.startedAt, localStart: Date.now() };
+    }
+    const localStart = varLocalStartRef.current.localStart;
     const syncStage = () => {
-      const elapsed = Date.now() - vc.startedAt;
+      const elapsed = Date.now() - localStart;
       if (elapsed < 1_000) setVarStage('call');
       else if (elapsed < 3_000) setVarStage('shuffle');
       else setVarStage('result');
     };
     syncStage();
-    const timer = window.setInterval(syncStage, 120);
+    const timer = window.setInterval(syncStage, 100);
     return () => window.clearInterval(timer);
   }, [game?.phase, game?.varChallenge?.startedAt]);
 
@@ -1526,20 +1535,20 @@ function RoomScreen({
               </div>
             )}
 
-            {/* 5-second 3-stage VAR animation: 1s call -> 2s shuffle -> 2s green V / red X */}
+            {/* 5-second 3-stage VAR animation rendered globally for every player */}
             {game.phase === 'var' && game.varChallenge && (
               <div className={`var-cinema-overlay stage-${varStage}`} key={game.varChallenge.startedAt} aria-live="assertive">
                 {varStage === 'call' && (() => {
                   const callerIdx = opponents.findIndex(p => p.id === game.varChallenge!.challengerId);
                   const callerSeat = game.varChallenge!.challengerId === myId
-                    ? { leftPct: 50, topPct: 86 }
+                    ? { leftPct: 50, topPct: 80 }
                     : callerIdx >= 0 && useArcSeating
                       ? computeSeat(callerIdx, opponents.length)
-                      : { leftPct: 50, topPct: 30 };
+                      : { leftPct: 50, topPct: 26 };
                   return (
                     <div
                       className="var-callout-badge"
-                      style={{ left: `${callerSeat.leftPct}%`, top: `${callerSeat.topPct}%` }}
+                      style={{ left: `${Math.max(18, Math.min(82, callerSeat.leftPct))}%`, top: `${Math.max(16, Math.min(84, callerSeat.topPct))}%` }}
                     >
                       <span className="var-card-chip">VAR</span>
                       <strong>{game.varChallenge.challengerName} called VAR!</strong>
@@ -1547,25 +1556,44 @@ function RoomScreen({
                   );
                 })()}
 
-                {varStage === 'shuffle' && (
-                  <div className="var-shuffle-box">
-                    <div className="var-shuffle-fan" aria-hidden="true">
-                      <span className="var-s-card s1" />
-                      <span className="var-s-card s2" />
-                      <span className="var-s-card s3" />
-                      <span className="var-s-card s4" />
+                {varStage === 'shuffle' && (() => {
+                  const targetIdx = opponents.findIndex(p => p.id === game.varChallenge!.targetId);
+                  const targetSeat = game.varChallenge!.targetId === myId
+                    ? { leftPct: 50, topPct: 76 }
+                    : targetIdx >= 0 && useArcSeating
+                      ? computeSeat(targetIdx, opponents.length)
+                      : { leftPct: 50, topPct: 48 };
+                  return (
+                    <div
+                      className="var-shuffle-box var-shuffle-positioned"
+                      style={{ left: `${Math.max(22, Math.min(78, targetSeat.leftPct))}%`, top: `${Math.max(24, Math.min(76, targetSeat.topPct))}%` }}
+                    >
+                      <div className="var-shuffle-fan" aria-hidden="true">
+                        <span className="var-s-card s1" />
+                        <span className="var-s-card s2" />
+                        <span className="var-s-card s3" />
+                        <span className="var-s-card s4" />
+                      </div>
+                      <strong>Checking {game.varChallenge.targetName}&apos;s hand…</strong>
+                      <span>
+                        {game.varChallenge.againstLabel
+                          ? `Looking for a playable card vs ${game.varChallenge.againstLabel}`
+                          : 'Looking for another playable card'}
+                      </span>
                     </div>
-                    <strong>Checking {game.varChallenge.targetName}&apos;s hand…</strong>
-                    <span>Looking for another playable card</span>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {varStage === 'result' && (
                   <div className={`var-result-badge ${game.varChallenge.hasPlayable ? 'is-valid' : 'is-denied'}`}>
                     <div className="var-result-icon" aria-hidden="true">
                       {game.varChallenge.hasPlayable ? '✓' : '✕'}
                     </div>
-                    <strong>{game.varChallenge.hasPlayable ? 'PLAYABLE CARD FOUND!' : 'NO PLAYABLE CARD!'}</strong>
+                    <strong>
+                      {game.varChallenge.hasPlayable
+                        ? `${game.varChallenge.targetName} HAD A PLAYABLE CARD!`
+                        : `${game.varChallenge.targetName} HAD NO PLAYABLE CARD!`}
+                    </strong>
                     <span>
                       {game.varChallenge.hasPlayable
                         ? `${game.varChallenge.targetName} draws +${game.varChallenge.penalty}!`

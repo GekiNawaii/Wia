@@ -785,13 +785,20 @@ export class GameEngine {
     const prevCard = this.discard.length >= 2 ? this.discard[this.discard.length - 2] : null;
     const prevColor = this.previousActiveColor ?? (prevCard && prevCard.color !== 'wild' ? prevCard.color as NormalColor : null);
     const targetHand = this.hands[targetId] ?? [];
-    // Check if the challenged player had ANY other playable card (excluding draw2 / wild4 plus cards).
+    // Check if the player who just played the +2 / +4 (targetId = lastPlayedBy) had ANY other
+    // playable card against the previously played card/color (excluding +2 / +4 plus cards).
     const hasPlayable = targetHand.some(card => {
       if (card.face === 'draw2' || card.face === 'wild4') return false;
       if (card.face === 'wild') return true;
       if (!prevCard || !prevColor) return true;
       return card.color === prevColor || card.face === prevCard.face;
     });
+
+    const againstLabel = prevCard
+      ? prevCard.color === 'wild' && prevColor
+        ? `${describeCard(prevCard)} (${prevColor})`
+        : describeCard(prevCard)
+      : (prevColor ?? 'last card');
 
     const challengerName = this.players.get(actorId)?.name ?? 'Player';
     const targetName = this.players.get(targetId)?.name ?? 'Player';
@@ -802,12 +809,13 @@ export class GameEngine {
       challengerName,
       targetId,
       targetName,
+      againstLabel,
       hasPlayable,
       penalty: this.pendingDraw,
       startedAt: now,
       resolveAt: now + 5_000, // 1s VAR call + 2s shuffle + 2s result reveal
     };
-    this.touch(`${challengerName} called VAR on ${targetName}!`);
+    this.touch(`${challengerName} called VAR on ${targetName}! Checking ${targetName}'s hand vs ${againstLabel}.`);
     return { result: { ok: true }, changedHands: [], wiaStarted: false, timedPhase: 'var' };
   }
 
