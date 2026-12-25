@@ -461,6 +461,14 @@ button.game-card { cursor: pointer; }
 .toggle-rule-row { display: flex; align-items: flex-start; gap: 8px; font-size: 10px; line-height: 1.45; color: #c4cfdd; cursor: pointer; }
 .toggle-rule-row input { margin-top: 2px; accent-color: #f2ca7e; }
 .compact-toggles { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding-top: 14px; }
+.rule-span-full { grid-column: 1 / -1; }
+.special-toggles-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.toggle-pill-card { position: relative; display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 38px; padding: 0 10px; border: 1px solid rgba(255,255,255,.12); border-radius: 10px; color: #aeb9ca; background: rgba(8,15,29,.26); font-size: 11px; font-weight: 600; white-space: nowrap; cursor: pointer; user-select: none; transition: border-color .16s ease, background .16s ease, color .16s ease; }
+.toggle-pill-card:hover { border-color: rgba(255,255,255,.26); background: rgba(255,255,255,.06); }
+.toggle-pill-card input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.toggle-pill-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: rgba(255,255,255,.24); transition: background .16s ease, box-shadow .16s ease; }
+.toggle-pill-card.is-on { color: #f7dfb2; border-color: rgba(241,199,123,.62); background: rgba(241,199,123,.12); }
+.toggle-pill-card.is-on .toggle-pill-dot { background: #f2ca7e; box-shadow: 0 0 0 3px rgba(242,202,126,.22); }
 .compact-check { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; color: #d5dfec; cursor: pointer; }
 .compact-check input { accent-color: #f2ca7e; }
 

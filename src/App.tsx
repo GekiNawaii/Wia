@@ -868,12 +868,24 @@ export default function App() {
                 <div><label className="field-label" htmlFor="home-last-card">FINAL CARD</label><select id="home-last-card" value={lastCard} onChange={event => setLastCard(event.target.value as LastCardRule)}><option value="number">Number only</option><option value="utility">Utility only</option><option value="any">Any card</option></select></div>
                 <div><label className="field-label" htmlFor="home-draw-mode">DRAW RULE</label><select id="home-draw-mode" value={drawMode} onChange={event => setDrawMode(event.target.value as DrawMode)}><option value="draw-1">Draw 1</option><option value="match-color">Until match color</option><option value="until-playable">Until playable</option></select></div>
                 <div><label className="field-label" htmlFor="home-handswap">HANDSWAP</label><select id="home-handswap" value={handSwap} onChange={event => setHandSwap(event.target.value as HandSwapRule)}><option value="off">Off</option><option value="only-7">Only 7</option><option value="only-0">Only 0</option><option value="both">Both 7 &amp; 0</option></select></div>
-                <div><label className="field-label" htmlFor="home-wia">WIA TIMER</label><select id="home-wia" value={wiaSeconds} onChange={event => setWiaSeconds(Number(event.target.value) as GameSettings['wiaSeconds'])}><option value={2}>2 seconds</option><option value={3}>3 seconds</option><option value={4}>4 seconds</option><option value={5}>5 seconds</option></select></div>
-                <div className="compact-toggles">
-                  <label className="compact-check"><input type="checkbox" checked={jumpIn} onChange={event => setJumpIn(event.target.checked)} /> Jump In</label>
-                  <label className="compact-check"><input type="checkbox" checked={varRule} onChange={event => setVarRule(event.target.checked)} /> VAR</label>
-                  <label className="compact-check"><input type="checkbox" checked={restockDraw} onChange={event => setRestockDraw(event.target.checked)} /> Restock draw</label>
-                </div>
+                <div className="rule-span-full"><label className="field-label" htmlFor="home-wia">WIA TIMER</label><select id="home-wia" value={wiaSeconds} onChange={event => setWiaSeconds(Number(event.target.value) as GameSettings['wiaSeconds'])}><option value={2}>2 seconds</option><option value={3}>3 seconds</option><option value={4}>4 seconds</option><option value={5}>5 seconds</option></select></div>
+              </div>
+              <div className="special-toggles-grid" role="group" aria-label="Special rules">
+                <label className={`toggle-pill-card ${jumpIn ? 'is-on' : ''}`}>
+                  <input type="checkbox" checked={jumpIn} onChange={event => setJumpIn(event.target.checked)} />
+                  <span className="toggle-pill-dot" aria-hidden="true" />
+                  <span>Jump In</span>
+                </label>
+                <label className={`toggle-pill-card ${varRule ? 'is-on' : ''}`}>
+                  <input type="checkbox" checked={varRule} onChange={event => setVarRule(event.target.checked)} />
+                  <span className="toggle-pill-dot" aria-hidden="true" />
+                  <span>VAR</span>
+                </label>
+                <label className={`toggle-pill-card ${restockDraw ? 'is-on' : ''}`}>
+                  <input type="checkbox" checked={restockDraw} onChange={event => setRestockDraw(event.target.checked)} />
+                  <span className="toggle-pill-dot" aria-hidden="true" />
+                  <span>Restock</span>
+                </label>
               </div>
               <div className="panel-divider"><span>ROOM BACKGROUND</span></div>
               <div className="background-options">
