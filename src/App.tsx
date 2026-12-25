@@ -1095,7 +1095,7 @@ function RoomScreen({
     for (const player of game.players) {
       const prevCount = prevCounts[player.id];
       if (prevCount === undefined || player.cardCount <= prevCount) continue;
-      const gained = Math.min(6, player.cardCount - prevCount);
+      const gained = Math.min(10, player.cardCount - prevCount);
       let toLeftPct = 50;
       let toTopPct = 104;
       if (player.id !== myId) {
@@ -1115,16 +1115,17 @@ function RoomScreen({
           id: drawAnimIdRef.current,
           toLeftPct,
           toTopPct,
-          delayMs: i * 140,
+          delayMs: i * 180,
         });
       }
     }
     if (newlyFlying.length > 0) {
       const addedIds = new Set(newlyFlying.map(item => item.id));
+      const maxDelay = Math.max(...newlyFlying.map(item => item.delayMs));
       setFlyingDraws(current => [...current, ...newlyFlying]);
       window.setTimeout(() => {
         setFlyingDraws(current => current.filter(item => !addedIds.has(item.id)));
-      }, 2_100);
+      }, 1_000 + maxDelay + 180);
     }
 
     const updatedCounts: Record<string, number> = {};
@@ -1739,7 +1740,7 @@ function RoomScreen({
                       style={{
                         zIndex: isSelected ? 120 : index + 1,
                         marginLeft: index === 0 ? 0 : `${overlapPx}px`,
-                        animationDelay: `${Math.min(index * 22, 220)}ms`,
+                        animationDelay: `${Math.min(index * 45, 360)}ms`,
                         '--fan-angle': `${fanAngle.toFixed(2)}deg`,
                         '--fan-drop': `${fanDrop.toFixed(1)}px`,
                       } as CSSProperties}
