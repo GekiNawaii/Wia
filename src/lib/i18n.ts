@@ -49,14 +49,14 @@ export const translations = {
     finalUtility: 'Utility only',
     finalUtilityLong: 'Utility card only',
     finalAny: 'Any card',
-    finalHint: 'Utility means every non-number card, including Wild and +4.',
+    finalHint: 'Utility means every non-number card, including Freeze, No U, +2, Prism, and Chaos +4.',
     drawRule: 'DRAW RULE',
     draw1: 'Draw 1',
     drawMatchColorShort: 'Until match color',
     drawMatchColorLong: 'Draw until match color',
     drawPlayableShort: 'Until playable',
     drawPlayableLong: 'Draw until playable card',
-    drawHint: 'Wild / +4 (no color) count as eligible. Colored utility cards must still match color.',
+    drawHint: 'Prism / Chaos +4 (colorless) count as eligible. Colored utility cards must still match color.',
     handswap: 'HANDSWAP',
     handswapOff: 'Off',
     handswap7: 'Only 7',
@@ -176,17 +176,17 @@ export const translations = {
         ? 'Any legal card can win the round.'
         : mode === 'number'
           ? 'Must win on a number card (0–9).'
-          : 'Must win on a utility card (Skip, No U, +2, Wild, or +4).',
+          : 'Must win on a utility card (Freeze, No U, +2, Prism, or Chaos +4).',
     ruleDrawText: (mode: string) =>
       (mode === 'match-color'
-        ? 'Draw until matching the active color (or Wild / +4). Colored utility cards keep drawing if they do not match.'
+        ? 'Draw until matching the active color (or Prism / Chaos +4). Colored utility cards keep drawing if they do not match.'
         : mode === 'until-playable'
-          ? 'Draw until you pull a playable card (Wild / +4 count as playable).'
+          ? 'Draw until you pull a playable card (Prism / Chaos +4 count as playable).'
           : 'Draw 1 card per turn.') + ' You keep your turn after drawing and must draw or play a card to end your turn.',
-    ruleNoUText: 'Reverses direction (acts as Skip with 2 players). On a stacked +2 / +4, bounces the whole stack back to the last player who stacked.',
+    ruleNoUText: 'Flips turn order (acts as Freeze with 2 players). On a stacked +2 / +4, bounces the whole stack back to the last player who stacked.',
     ruleHandswapText: (mode: string) =>
       mode === 'only-7'
-        ? 'Only 7 — playing a 7 lets you swap hands with any player.'
+        ? 'Only 7 — playing a 7 lets you trade hands with any player.'
         : mode === 'only-0'
           ? 'Only 0 — playing a 0 rotates every hand in the current direction.'
           : mode === 'both'
@@ -252,17 +252,17 @@ export const translations = {
     noCardsHand: 'No cards in hand.',
     prevStack: 'PREV',
     nextStack: 'NEXT',
-    wildCard: 'WILD CARD',
+    wildCard: 'PRISM CARD',
     chooseColor: 'Choose a color',
-    colors: { red: 'Red', yellow: 'Yellow', green: 'Green', blue: 'Blue' } as Record<string, string>,
-    swapTitle: 'Swap hands with…',
+    colors: { red: 'Orange', yellow: 'Purple', green: 'Teal', blue: 'Pink' } as Record<string, string>,
+    swapTitle: 'Trade hands with…',
     swapEyebrow: 'HANDSWAP · 7',
     cardFaces: {
       '0': 'zero', '1': 'one', '2': 'two', '3': 'three', '4': 'four',
       '5': 'five', '6': 'six', '7': 'seven', '8': 'eight', '9': 'nine',
-      skip: 'skip', reverse: 'No U', draw2: 'draw two', wild: 'wild', wild4: 'wild draw four',
+      skip: 'freeze', reverse: 'No U', draw2: 'plus two', wild: 'prism', wild4: 'chaos plus four',
     } as Record<string, string>,
-    cardColors: { red: 'red', yellow: 'yellow', green: 'green', blue: 'blue', wild: 'wild' } as Record<string, string>,
+    cardColors: { red: 'orange', yellow: 'purple', green: 'teal', blue: 'pink', wild: 'prism' } as Record<string, string>,
     gradients: { Midnight: 'Midnight', 'Violet haze': 'Violet haze', Ocean: 'Ocean', 'Warm dusk': 'Warm dusk' } as Record<string, string>,
   },
   vi: {
@@ -293,14 +293,14 @@ export const translations = {
     finalUtility: 'Chỉ lá chức năng',
     finalUtilityLong: 'Chỉ lá chức năng',
     finalAny: 'Lá bất kỳ',
-    finalHint: 'Lá chức năng là mọi lá không phải số, gồm Skip, No U, +2, Đổi màu và +4.',
+    finalHint: 'Lá chức năng là mọi lá không phải số, gồm Đóng băng, No U, +2, Lăng kính và Hỗn loạn +4.',
     drawRule: 'LUẬT RÚT BÀI',
     draw1: 'Rút 1 lá',
     drawMatchColorShort: 'Rút đến khi trùng màu',
     drawMatchColorLong: 'Rút đến khi trùng màu',
     drawPlayableShort: 'Rút đến khi đánh được',
     drawPlayableLong: 'Rút đến khi có lá đánh được',
-    drawHint: 'Lá Đổi màu / +4 (không màu) được tính là hợp lệ. Lá chức năng có màu vẫn phải trùng màu.',
+    drawHint: 'Lá Lăng kính / Hỗn loạn +4 (không màu) được tính là hợp lệ. Lá chức năng có màu vẫn phải trùng màu.',
     handswap: 'ĐỔI BÀI',
     handswapOff: 'Tắt',
     handswap7: 'Chỉ lá 7',
@@ -420,14 +420,14 @@ export const translations = {
         ? 'Có thể thắng bằng bất kỳ lá hợp lệ nào.'
         : mode === 'number'
           ? 'Phải thắng bằng lá số (0–9).'
-          : 'Phải thắng bằng lá chức năng (Skip, No U, +2, Đổi màu, +4).',
+          : 'Phải thắng bằng lá chức năng (Đóng băng, No U, +2, Lăng kính, Hỗn loạn +4).',
     ruleDrawText: (mode: string) =>
       (mode === 'match-color'
-        ? 'Rút đến khi trùng màu đang hoạt động (hoặc Đổi màu / +4). Lá chức năng khác màu vẫn rút tiếp.'
+        ? 'Rút đến khi trùng màu đang hoạt động (hoặc Lăng kính / Hỗn loạn +4). Lá chức năng khác màu vẫn rút tiếp.'
         : mode === 'until-playable'
-          ? 'Rút đến khi gặp lá đánh được (Đổi màu / +4 luôn hợp lệ).'
+          ? 'Rút đến khi gặp lá đánh được (Lăng kính / Hỗn loạn +4 luôn hợp lệ).'
           : 'Rút 1 lá mỗi lượt.') + ' Vẫn giữ lượt sau khi rút và bắt buộc rút hoặc đánh ít nhất 1 lá mới được kết thúc lượt.',
-    ruleNoUText: 'Đảo chiều (thành Mất lượt nếu chỉ 2 người). Khi đang bị chồng +2 / +4, phản đòn lại toàn bộ chồng bài cho người vừa đánh.',
+    ruleNoUText: 'Đảo chiều (thành Đóng băng nếu chỉ 2 người). Khi đang bị chồng +2 / +4, phản đòn lại toàn bộ chồng bài cho người vừa đánh.',
     ruleHandswapText: (mode: string) =>
       mode === 'only-7'
         ? 'Chỉ lá 7 — đánh lá 7 được đổi bài với bất kỳ người nào.'
@@ -496,17 +496,17 @@ export const translations = {
     noCardsHand: 'Không còn lá bài.',
     prevStack: 'TRƯỚC',
     nextStack: 'TIẾP',
-    wildCard: 'LÁ ĐỔI MÀU',
+    wildCard: 'LÁ LĂNG KÍNH',
     chooseColor: 'Chọn màu',
-    colors: { red: 'Đỏ', yellow: 'Vàng', green: 'Xanh lá', blue: 'Xanh dương' } as Record<string, string>,
+    colors: { red: 'Cam', yellow: 'Tím', green: 'Ngọc', blue: 'Hồng' } as Record<string, string>,
     swapTitle: 'Đổi bài với…',
     swapEyebrow: 'ĐỔI BÀI · 7',
     cardFaces: {
       '0': 'số 0', '1': 'số 1', '2': 'số 2', '3': 'số 3', '4': 'số 4',
       '5': 'số 5', '6': 'số 6', '7': 'số 7', '8': 'số 8', '9': 'số 9',
-      skip: 'cấm lượt', reverse: 'No U', draw2: 'cộng hai', wild: 'đổi màu', wild4: 'đổi màu cộng bốn',
+      skip: 'đóng băng', reverse: 'No U', draw2: 'cộng hai', wild: 'lăng kính', wild4: 'hỗn loạn cộng bốn',
     } as Record<string, string>,
-    cardColors: { red: 'đỏ', yellow: 'vàng', green: 'xanh lá', blue: 'xanh dương', wild: 'đổi màu' } as Record<string, string>,
+    cardColors: { red: 'cam', yellow: 'tím', green: 'ngọc', blue: 'hồng', wild: 'lăng kính' } as Record<string, string>,
     gradients: { Midnight: 'Nửa đêm', 'Violet haze': 'Tím mờ', Ocean: 'Đại dương', 'Warm dusk': 'Hoàng hôn' } as Record<string, string>,
   },
 } as const;

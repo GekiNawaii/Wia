@@ -1585,11 +1585,12 @@ function RoomScreen({
               aria-hidden="true"
             >
               <svg viewBox="0 0 200 120" className="direction-orbit-svg">
-                <ellipse
-                  cx="100"
-                  cy="60"
-                  rx="82"
-                  ry="44"
+                <rect
+                  x="16"
+                  y="14"
+                  width="168"
+                  height="92"
+                  rx="24"
                   fill="none"
                   stroke="currentColor"
                   strokeWidth="1.6"

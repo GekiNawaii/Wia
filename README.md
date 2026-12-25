@@ -6,6 +6,8 @@
 
 **Wia** is a lightweight, browser-based multiplayer card game built for the group chat. Open a room, share a 6-character code or invite link, and play with up to **20 players** from any network — **no sign-up, no accounts, no ads, no downloads, and no TURN relay required**.
 
+> *Note: This repository was created with the help of AI.*
+
 ---
 
 ## What It Can Do
@@ -29,10 +31,11 @@
 ## How to Play
 
 ### The Deck (108-card pack, original artwork)
-- **0** (Red, Yellow, Green, Blue): 1 per color
-- **1–9** (Red, Yellow, Green, Blue): 2 per color
-- **Skip (`⊘`)**, **No U (`⇄`)**, **+2**: 2 per color each
-- **Wild (`✦`)**, **Wild +4 (`+4`)**: 4 each
+- **Four distinct suit colors:** Orange, Purple, Teal, and Pink
+- **0** (Orange, Purple, Teal, Pink): 1 per color
+- **1–9** (Orange, Purple, Teal, Pink): 2 per color
+- **Freeze (`❄`)**, **No U (`⇄`)**, **+2**: 2 per color each
+- **Prism (`◆`)**, **Chaos +4 (`+4`)**: 4 each
 
 Starting hands deal **7 cards**; opening card is always a number card. Extra packs are added and reshuffled as needed.
 
@@ -42,10 +45,10 @@ Starting hands deal **7 cards**; opening card is always a number card. Extra pac
 - **Final card:** Number card only *(default)*, utility card only, or any card.
 - **Draw rule:**
   - **Draw 1** *(default)*
-  - **Draw until match color** (Wild / `+4` count as eligible; colored utility cards must still match color)
+  - **Draw until match color** (Prism / Chaos `+4` count as eligible; colored utility cards must still match color)
   - **Draw until playable card**
-- **No U (`⇄`):** Replaces Reverse. Normally reverses direction (acts as Skip with 2 players). When facing a stacked `+2`/`+4`, bounces the entire stack back to the last player who stacked with a 2-second center animation.
-- **Handswap:** `Off` *(default)*, `Only 7` (swap hands with any chosen player), `Only 0` (rotate every hand around the table in the current direction), or `Both 7 & 0`.
+- **No U (`⇄`):** Replaces turn flip. Normally flips direction (acts as Freeze with 2 players). When facing a stacked `+2`/`+4`, bounces the entire stack back to the last player who stacked with a 2-second center animation.
+- **Handswap:** `Off` *(default)*, `Only 7` (trade hands with any chosen player), `Only 0` (rotate every hand around the table in the current direction), or `Both 7 & 0`.
 - **Jump In (toggle):** When someone plays a number card, any player holding an identical color & number card gets a **1-second `JUMP IN!` QTE** to tap it and hijack the turn.
 - **VAR (toggle):** When facing a `+2`/`+4` penalty, call **VAR** on the player who played it. Triggers a global 3-stage animation (1s callout at caller's seat → 2s shuffle at target's seat → 2s green `✓` or red `✕`). If they had another playable card (excluding `+2`/`+4`), they draw the stack; otherwise you draw it `+2` and end your turn.
 - **Restock draw (toggle):** Enabled *(default)* auto-restocks the pile mid-draw so you keep drawing; disabled stops drawing when the pile empties and restocks on the next player's turn.
@@ -61,3 +64,43 @@ Starting hands deal **7 cards**; opening card is always a number card. Extra pac
 - **Pure CSS3** — original card faces, table effects, and animations (`prefers-reduced-motion` supported)
 - **GitHub Pages + GitHub Actions** — free static HTTPS deployment (`.github/workflows/deploy.yml`)
 
+---
+
+## Security: How the Firebase API Key Is Protected
+
+Because Wia is a static website, Firebase Web `apiKey` values are compiled into the client bundle — that is normal for Firebase web apps. A Firebase `apiKey` only *identifies* your project; it does not grant database access. Access is locked down by:
+
+1. **HTTP Referrer restriction** in Google Cloud Console (`https://gekinawaii.github.io/*`).
+2. **Firebase Anonymous Auth + strict [`database.rules.json`](database.rules.json)** (requires `auth != null`, blocks root listing, isolates `hands/{uid}` and `responses/{uid}`, and limits `public`/`hostState` writes to `meta/hostId === auth.uid`).
+3. **GitHub Actions Secrets** (`VITE_FIREBASE_*`) — never committed to git.
+4. **Free Spark plan** (no billing/credit card attached).
+
+---
+
+## Firebase Setup (Once)
+
+1. Create a free project at [Firebase Console](https://console.firebase.google.com/) (**Spark plan**).
+2. Enable **Build → Authentication → Sign-in method → Anonymous**.
+3. Create **Build → Realtime Database** (nearest region, **locked mode**).
+4. Paste [`database.rules.json`](database.rules.json) into **Realtime Database → Rules** and click **Publish**.
+5. Register a Web app in **Project settings → Your apps → `</>`** and add the 5 values as GitHub Actions Secrets:
+   - `VITE_FIREBASE_API_KEY`
+   - `VITE_FIREBASE_AUTH_DOMAIN`
+   - `VITE_FIREBASE_DATABASE_URL`
+   - `VITE_FIREBASE_PROJECT_ID`
+   - `VITE_FIREBASE_APP_ID`
+6. Restrict your Browser API key to `https://gekinawaii.github.io/*` in Google Cloud Console → Credentials.
+7. Run **Actions → Deploy to GitHub Pages**.
+
+---
+
+## Run Locally
+
+Create a `.env.local` file (gitignored) with the 5 `VITE_FIREBASE_*` values, then:
+
+```bash
+npm install
+npm run dev
+```
+
+To test two players on one computer, use a **Private/Incognito window** or a second browser profile.

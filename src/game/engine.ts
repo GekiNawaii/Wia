@@ -138,9 +138,16 @@ function describeCard(card: Card): string {
   const face: Record<CardFace, string> = {
     '0': '0', '1': '1', '2': '2', '3': '3', '4': '4', '5': '5',
     '6': '6', '7': '7', '8': '8', '9': '9',
-    skip: 'Skip', reverse: 'No U', draw2: '+2', wild: 'Wild', wild4: '+4',
+    skip: 'Freeze', reverse: 'No U', draw2: '+2', wild: 'Prism', wild4: 'Chaos +4',
   };
-  return `${face[card.face]}${card.color === 'wild' ? '' : ` ${card.color}`}`;
+  const suit: Record<CardColor, string> = {
+    red: 'orange',
+    yellow: 'purple',
+    green: 'teal',
+    blue: 'pink',
+    wild: '',
+  };
+  return `${face[card.face]}${card.color === 'wild' ? '' : ` ${suit[card.color]}`}`;
 }
 
 function cleanSettings(settings: Partial<GameSettings>): GameSettings {
