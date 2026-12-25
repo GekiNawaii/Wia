@@ -423,6 +423,10 @@ function getSeatTiltDeg(
   return Math.round((t - 0.5) * 44);
 }
 
+function getDrawStepMs(cardCount: number): number {
+  return Math.max(500, 2_000 - Math.max(0, cardCount - 1) * 100);
+}
+
 function drawButtonLabel(mode: DrawMode, pendingDraw: number): string {
   if (pendingDraw > 0) return `Draw +${pendingDraw}`;
   if (mode === 'match-color') return 'Draw to match';
@@ -1018,6 +1022,7 @@ function RoomScreen({
     toLeftPct: number;
     toTopPct: number;
     delayMs: number;
+    durationMs: number;
   }>>([]);
 
   const prevPlayersRef = useRef<Record<string, number>>({});
@@ -1026,14 +1031,22 @@ function RoomScreen({
   const drawAnimIdRef = useRef<number>(0);
   const handRevealTimerRef = useRef<number | null>(null);
   const displayedHandRef = useRef<Card[]>(snapshot.hand);
+  const lastHandSigRef = useRef<string>(snapshot.hand.map(c => c.id).join('|'));
   const varLocalStartRef = useRef<{ key: number; localStart: number } | null>(null);
 
   useEffect(() => {
     displayedHandRef.current = displayedHand;
   }, [displayedHand]);
 
-  // Reveal newly drawn cards ONE AT A TIME every 320ms instead of dumping all at once.
+  // Single-source-of-truth sequential card draw into hand:
+  // <= 5 cards drawn: 2s per card (flight + arrival synced)
+  //  > 5 cards drawn: 1s per card (flight + arrival synced)
+  // Keyed by card-ID signature so unrelated Firebase snapshots never reset or dump the queue.
+  const handSignature = snapshot.hand.map(card => card.id).join('|');
   useEffect(() => {
+    if (handSignature === lastHandSigRef.current) return;
+    lastHandSigRef.current = handSignature;
+
     if (handRevealTimerRef.current !== null) {
       window.clearTimeout(handRevealTimerRef.current);
       handRevealTimerRef.current = null;
@@ -1044,43 +1057,53 @@ function RoomScreen({
     const nextIds = new Set(next.map(card => card.id));
     const currentIds = new Set(current.map(card => card.id));
 
-    // Drop any cards that were played or swapped immediately.
     const kept = current.filter(card => nextIds.has(card.id));
     const added = next.filter(card => !currentIds.has(card.id));
 
     // Sync immediately on initial load, empty hand, round reset, or full hand swap.
     const isWholesaleChange = current.length === 0 || next.length === 0 || kept.length === 0;
-    if (isWholesaleChange || added.length <= 0) {
+    if (isWholesaleChange || added.length === 0) {
       setDisplayedHand(next);
       return;
     }
 
-    // Show kept cards immediately, then feed each newly drawn card in one by one.
     setDisplayedHand(kept);
+    const stepMs = getDrawStepMs(added.length);
     let idx = 0;
-    const revealNext = () => {
+
+    const launchNext = () => {
       if (idx >= added.length) {
         handRevealTimerRef.current = null;
         return;
       }
       const nextCard = added[idx];
       idx += 1;
-      setDisplayedHand(prev => (prev.some(c => c.id === nextCard.id) ? prev : [...prev, nextCard]));
-      if (idx < added.length) {
-        handRevealTimerRef.current = window.setTimeout(revealNext, 320);
-      } else {
-        handRevealTimerRef.current = null;
-      }
-    };
-    handRevealTimerRef.current = window.setTimeout(revealNext, 120);
 
-    return () => {
-      if (handRevealTimerRef.current !== null) {
-        window.clearTimeout(handRevealTimerRef.current);
-        handRevealTimerRef.current = null;
-      }
+      // Launch the flying card back from the top-right pile to your hand.
+      drawAnimIdRef.current += 1;
+      const flyId = drawAnimIdRef.current;
+      setFlyingDraws(curr => [
+        ...curr,
+        { id: flyId, toLeftPct: 50, toTopPct: 94, delayMs: 0, durationMs: stepMs },
+      ]);
+
+      // When the flying card lands in your hand, reveal that exact card and start the next one.
+      handRevealTimerRef.current = window.setTimeout(() => {
+        setFlyingDraws(curr => curr.filter(item => item.id !== flyId));
+        setDisplayedHand(prev => (prev.some(c => c.id === nextCard.id) ? prev : [...prev, nextCard]));
+        launchNext();
+      }, stepMs);
     };
-  }, [snapshot.hand]);
+
+    launchNext();
+  }, [handSignature, snapshot.hand]);
+
+  useEffect(() => () => {
+    if (handRevealTimerRef.current !== null) {
+      window.clearTimeout(handRevealTimerRef.current);
+      handRevealTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     if (!game?.wia) { setSecondsLeft(0); return; }
@@ -1148,42 +1171,36 @@ function RoomScreen({
       }
     }
 
-    // Spawn flying card backs from the top-right draw pile to every player who drew (1 at a time, 320ms apart).
-    const newlyFlying: Array<{ id: number; toLeftPct: number; toTopPct: number; delayMs: number }> = [];
+    // Spawn flying card backs for OPPONENTS (your own draws are driven in exact sync by the hand queue above).
+    const newlyFlying: Array<{ id: number; toLeftPct: number; toTopPct: number; delayMs: number; durationMs: number }> = [];
     for (const player of game.players) {
+      if (player.id === myId) continue;
       const prevCount = prevCounts[player.id];
       if (prevCount === undefined || player.cardCount <= prevCount) continue;
       const gained = Math.min(12, player.cardCount - prevCount);
-      let toLeftPct = 50;
-      let toTopPct = 94;
-      if (player.id !== myId) {
-        const oppIdx = opponents.findIndex(item => item.id === player.id);
-        if (oppIdx >= 0 && useArcSeating) {
-          const seat = computeSeat(oppIdx, opponents.length);
-          toLeftPct = seat.leftPct;
-          toTopPct = seat.topPct;
-        } else {
-          toLeftPct = 28;
-          toTopPct = 14;
-        }
-      }
+      const stepMs = getDrawStepMs(player.cardCount - prevCount);
+      const oppIdx = opponents.findIndex(item => item.id === player.id);
+      const seat = oppIdx >= 0 && useArcSeating
+        ? computeSeat(oppIdx, opponents.length)
+        : { leftPct: 28, topPct: 14 };
       for (let i = 0; i < gained; i += 1) {
         drawAnimIdRef.current += 1;
         newlyFlying.push({
           id: drawAnimIdRef.current,
-          toLeftPct,
-          toTopPct,
-          delayMs: i * 320,
+          toLeftPct: seat.leftPct,
+          toTopPct: seat.topPct,
+          delayMs: i * stepMs,
+          durationMs: stepMs,
         });
       }
     }
     if (newlyFlying.length > 0) {
       const addedIds = new Set(newlyFlying.map(item => item.id));
-      const maxDelay = Math.max(...newlyFlying.map(item => item.delayMs));
+      const maxEnd = Math.max(...newlyFlying.map(item => item.delayMs + item.durationMs));
       setFlyingDraws(current => [...current, ...newlyFlying]);
       window.setTimeout(() => {
         setFlyingDraws(current => current.filter(item => !addedIds.has(item.id)));
-      }, 1_000 + maxDelay + 240);
+      }, maxEnd + 240);
     }
 
     const updatedCounts: Record<string, number> = {};
@@ -1533,6 +1550,7 @@ function RoomScreen({
                       '--to-left': `${item.toLeftPct}%`,
                       '--to-top': `${item.toTopPct}%`,
                       animationDelay: `${item.delayMs}ms`,
+                      animationDuration: `${item.durationMs}ms`,
                     } as CSSProperties}
                   >
                     <CardBack small />
