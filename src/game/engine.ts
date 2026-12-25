@@ -46,6 +46,33 @@ export interface EngineMutation {
   wiaStarted: boolean;
 }
 
+export interface PersistedEngineState {
+  versionTag: 1;
+  savedAt: number;
+  roomId: string;
+  hostId: string;
+  players: InternalPlayer[];
+  turnOrder: string[];
+  hands: Record<string, Card[]>;
+  deck: Card[];
+  discard: Card[];
+  settings: GameSettings;
+  background: RoomBackground;
+  status: PublicGameState['status'];
+  direction: 1 | -1;
+  turnIndex: number;
+  pendingDraw: number;
+  activeColor: NormalColor | null;
+  phase: PublicGameState['phase'];
+  wia: WiaState | null;
+  pendingAdvanceSteps: number;
+  hasDrawnThisTurn: boolean;
+  winnerId: string | null;
+  lastEvent: string;
+  version: number;
+  deckPackCount: number;
+}
+
 function shuffle<T>(items: T[]): T[] {
   const result = [...items];
   for (let i = result.length - 1; i > 0; i -= 1) {
@@ -169,6 +196,85 @@ export class GameEngine {
 
   hasPlayer(playerId: string): boolean {
     return this.players.has(playerId);
+  }
+
+  exportState(): PersistedEngineState {
+    return {
+      versionTag: 1,
+      savedAt: Date.now(),
+      roomId: this.roomId,
+      hostId: this.hostId,
+      players: [...this.players.values()].map(player => ({ ...player })),
+      turnOrder: [...this.turnOrder],
+      hands: Object.fromEntries(
+        Object.entries(this.hands).map(([id, cards]) => [id, cards.map(card => ({ ...card }))]),
+      ),
+      deck: this.deck.map(card => ({ ...card })),
+      discard: this.discard.map(card => ({ ...card })),
+      settings: { ...this.settings },
+      background: { ...this.background },
+      status: this.status,
+      direction: this.direction,
+      turnIndex: this.turnIndex,
+      pendingDraw: this.pendingDraw,
+      activeColor: this.activeColor,
+      phase: this.phase,
+      wia: this.wia ? { ...this.wia } : null,
+      pendingAdvanceSteps: this.pendingAdvanceSteps,
+      hasDrawnThisTurn: this.hasDrawnThisTurn,
+      winnerId: this.winnerId,
+      lastEvent: this.lastEvent,
+      version: this.version,
+      deckPackCount: this.deckPackCount,
+    };
+  }
+
+  static restore(saved: PersistedEngineState): GameEngine {
+    if (!saved || saved.versionTag !== 1 || !saved.roomId || !saved.hostId || !Array.isArray(saved.players)) {
+      throw new Error('Saved room data is invalid.');
+    }
+    const hostPlayer = saved.players.find(player => player.id === saved.hostId);
+    const engine = new GameEngine(
+      saved.roomId,
+      saved.hostId,
+      hostPlayer?.name ?? 'Host',
+      saved.settings,
+      saved.background,
+    );
+    engine.players = new Map(
+      saved.players.map(player => [
+        player.id,
+        {
+          id: player.id,
+          name: String(player.name ?? 'Player').slice(0, 18) || 'Player',
+          connected: player.id === saved.hostId,
+          joinedAt: Number(player.joinedAt) || Date.now(),
+        },
+      ]),
+    );
+    engine.turnOrder = Array.isArray(saved.turnOrder) ? [...saved.turnOrder] : [];
+    engine.hands = {};
+    for (const [id, cards] of Object.entries(saved.hands ?? {})) {
+      engine.hands[id] = Array.isArray(cards) ? cards.map(card => ({ ...card })) : [];
+    }
+    engine.deck = Array.isArray(saved.deck) ? saved.deck.map(card => ({ ...card })) : [];
+    engine.discard = Array.isArray(saved.discard) ? saved.discard.map(card => ({ ...card })) : [];
+    engine.settings = cleanSettings(saved.settings);
+    engine.background = cleanBackground(saved.background);
+    engine.status = saved.status === 'playing' || saved.status === 'finished' ? saved.status : 'lobby';
+    engine.direction = saved.direction === -1 ? -1 : 1;
+    engine.turnIndex = Math.max(0, Math.min(Math.max(0, engine.turnOrder.length - 1), Number(saved.turnIndex) || 0));
+    engine.pendingDraw = Math.max(0, Number(saved.pendingDraw) || 0);
+    engine.activeColor = isNormalColor(saved.activeColor) ? saved.activeColor : null;
+    engine.phase = saved.phase === 'wia' && saved.wia ? 'wia' : 'turn';
+    engine.wia = engine.phase === 'wia' && saved.wia ? { ...saved.wia } : null;
+    engine.pendingAdvanceSteps = Math.max(1, Number(saved.pendingAdvanceSteps) || 1);
+    engine.hasDrawnThisTurn = Boolean(saved.hasDrawnThisTurn);
+    engine.winnerId = saved.winnerId ?? null;
+    engine.deckPackCount = Math.max(0, Number(saved.deckPackCount) || 0);
+    engine.version = (Number(saved.version) || 1) + 1;
+    engine.lastEvent = 'Host reconnected and restored the room.';
+    return engine;
   }
 
   addPlayer(playerId: string, name: string, connected = true): boolean {

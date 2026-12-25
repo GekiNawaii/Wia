@@ -7,7 +7,14 @@ import {
 } from 'lucide-react';
 import { CardBack, CardView } from './components/CardView';
 import { DEFAULT_BACKGROUND, DEFAULT_SETTINGS } from './game/engine';
-import { gameStore, getDisplayRoomCode, makeRoomInvite, MAX_PLAYERS } from './lib/p2p';
+import {
+  gameStore,
+  getDisplayRoomCode,
+  hasSavedHostRoom,
+  makeRoomInvite,
+  MAX_PLAYERS,
+  readSavedPlayerName,
+} from './lib/p2p';
 import type {
   Card, GameSettings, LastCardRule, NormalColor,
   PublicGameState, RoomBackground, StackingRule,
@@ -179,10 +186,11 @@ function BackgroundEditor({
 export default function App() {
   const net = useGameStore();
   const [page, setPage] = useState<'home' | 'room'>('home');
-  const [name, setName] = useState('');
+  const [name, setName] = useState(() => readSavedPlayerName());
   const [joinValue, setJoinValue] = useState('');
   const [homeError, setHomeError] = useState('');
   const [showJoin, setShowJoin] = useState(false);
+  const [canResumeHost, setCanResumeHost] = useState(false);
   const [busy, setBusy] = useState(false);
   const [stacking, setStacking] = useState<GameSettings['stacking']>(DEFAULT_SETTINGS.stacking);
   const [lastCard, setLastCard] = useState<GameSettings['lastCard']>(DEFAULT_SETTINGS.lastCard);
@@ -197,6 +205,7 @@ export default function App() {
     if (invite) {
       setJoinValue(invite);
       setShowJoin(true);
+      setCanResumeHost(hasSavedHostRoom(invite));
     }
   }, []);
 
@@ -247,11 +256,28 @@ export default function App() {
     }
   }
 
+  async function resume() {
+    setHomeError('');
+    if (!joinValue.trim()) { setHomeError('Paste the room invite link.'); return; }
+    setBusy(true);
+    try {
+      const roomId = await gameStore.resumeHostRoom(joinValue);
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${roomId}`);
+      setCanResumeHost(false);
+      setPage('room');
+    } catch (error) {
+      setHomeError(error instanceof Error ? error.message : 'Could not resume the hosted room.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function leaveRoom() {
     await gameStore.leave();
     window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
     setPage('home');
     setShowJoin(false);
+    setCanResumeHost(false);
     setJoinValue('');
   }
 
@@ -311,6 +337,12 @@ export default function App() {
           ) : (
             <>
               <div className="panel-divider"><span>{inviteCode ? `INVITED TO ${inviteCode}` : 'JOIN AN EXISTING ROOM'}</span></div>
+              {canResumeHost && (
+                <button className="button-secondary create-room-button" onClick={resume} disabled={busy}>
+                  {busy ? <LoaderCircle className="spin" size={17} /> : <RotateCcw size={17} />}
+                  Resume your hosted room
+                </button>
+              )}
               <label className="field-label" htmlFor="join-link">ROOM INVITE LINK</label>
               <textarea id="join-link" className="join-textarea" rows={3} placeholder="Paste the full Wia invite link here…" value={joinValue} onChange={event => setJoinValue(event.target.value)} />
               <p className="field-hint">Ask the room creator to copy the full invite link. The short display code alone cannot locate a peer-to-peer room.</p>
