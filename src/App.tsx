@@ -424,7 +424,7 @@ function getSeatTiltDeg(
 }
 
 function getDrawStepMs(cardCount: number): number {
-  return Math.max(500, 2_000 - Math.max(0, cardCount - 1) * 100);
+  return Math.max(500, 1_500 - Math.max(0, cardCount - 1) * 100);
 }
 
 function drawButtonLabel(mode: DrawMode, pendingDraw: number): string {
@@ -1177,8 +1177,11 @@ function RoomScreen({
       if (player.id === myId) continue;
       const prevCount = prevCounts[player.id];
       if (prevCount === undefined || player.cardCount <= prevCount) continue;
-      const gained = Math.min(12, player.cardCount - prevCount);
-      const stepMs = getDrawStepMs(player.cardCount - prevCount);
+      const totalGained = player.cardCount - prevCount;
+      const gained = Math.min(12, totalGained);
+      const isFirstHandDeal = prevCount === 0;
+      const stepMs = isFirstHandDeal ? 320 : getDrawStepMs(totalGained);
+      const staggerMs = isFirstHandDeal ? 90 : stepMs;
       const oppIdx = opponents.findIndex(item => item.id === player.id);
       const seat = oppIdx >= 0 && useArcSeating
         ? computeSeat(oppIdx, opponents.length)
@@ -1189,7 +1192,7 @@ function RoomScreen({
           id: drawAnimIdRef.current,
           toLeftPct: seat.leftPct,
           toTopPct: seat.topPct,
-          delayMs: i * stepMs,
+          delayMs: i * staggerMs,
           durationMs: stepMs,
         });
       }
@@ -1843,7 +1846,7 @@ function RoomScreen({
                       style={{
                         zIndex: isSelected ? 120 : index + 1,
                         marginLeft: index === 0 ? 0 : `${overlapPx}px`,
-                        animationDelay: `${Math.min(index * 45, 360)}ms`,
+                        animationDelay: `${Math.min(index * 25, 180)}ms`,
                         '--fan-angle': `${fanAngle.toFixed(2)}deg`,
                         '--fan-drop': `${fanDrop.toFixed(1)}px`,
                       } as CSSProperties}
