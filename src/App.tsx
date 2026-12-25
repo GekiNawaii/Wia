@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import {
   AlertCircle, ArrowDownToLine, ArrowLeft, ArrowRight, Check, CheckCircle2,
   CircleHelp, Clock3, Copy, Crown, DoorOpen,
-  Images, Link2, LoaderCircle, Palette, Paintbrush2, Plus, RotateCcw,
+  Images, Link2, LoaderCircle, Palette, Paintbrush2, Play, Plus, RotateCcw,
   Settings2, ShieldCheck, Shuffle, Sparkles, Trophy, Users, Wifi, WifiOff, X,
 } from 'lucide-react';
 import { CardBack, CardView } from './components/CardView';
@@ -18,11 +18,46 @@ import {
 } from './lib/p2p';
 import type {
   Card, GameSettings, LastCardRule, NormalColor,
-  PublicGameState, RoomBackground, StackingRule,
+  PublicGameState, PublicPlayer, RoomBackground, StackingRule,
 } from './types';
 
 function useGameStore() {
   return useSyncExternalStore(gameStore.subscribe, gameStore.getSnapshot, gameStore.getSnapshot);
+}
+
+function getMaxVisibleCards(width: number): number {
+  if (width >= 2560) return 20;
+  if (width >= 1920) return 18;
+  if (width >= 1280) return 15;
+  if (width >= 761) return 12;
+  return 10;
+}
+
+function useMaxVisibleCards(): number {
+  const [maxCards, setMaxCards] = useState(() =>
+    typeof window === 'undefined' ? 12 : getMaxVisibleCards(window.innerWidth),
+  );
+  useEffect(() => {
+    const onResize = () => setMaxCards(getMaxVisibleCards(window.innerWidth));
+    onResize();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  return maxCards;
+}
+
+function useHoverCapable(): boolean {
+  const [canHover, setCanHover] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia('(hover: hover) and (pointer: fine)').matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(hover: hover) and (pointer: fine)');
+    const update = () => setCanHover(mq.matches);
+    update();
+    mq.addEventListener?.('change', update);
+    return () => mq.removeEventListener?.('change', update);
+  }, []);
+  return canHover;
 }
 
 function backgroundStyle(background: RoomBackground): CSSProperties {
@@ -55,7 +90,6 @@ function canPlay(card: Card, game: PublicGameState, hand: Card[], myTurn: boolea
     const top = game.topCard;
     if (!top) return false;
     const sameRank = card.face === top.face;
-    // +4 opens the color picker; the host validates the chosen color.
     if (card.face === 'wild4') return true;
     const sameColor = card.color !== 'wild' && card.color === game.activeColor;
     return sameRank || sameColor;
@@ -65,6 +99,32 @@ function canPlay(card: Card, game: PublicGameState, hand: Card[], myTurn: boolea
 
 function initials(name: string): string {
   return name.trim().slice(0, 1).toUpperCase() || '?';
+}
+
+interface SeatCoords {
+  leftPct: number;
+  topPct: number;
+  fromX: number;
+  fromY: number;
+}
+
+function computeSeat(index: number, count: number): SeatCoords {
+  if (count <= 0) return { leftPct: 50, topPct: 16, fromX: 0, fromY: -120 };
+  // Spread players along a smooth arc around the table (avoiding the top-right draw pile corner).
+  const startDeg = count === 1 ? 268 : 168;
+  const endDeg = count === 1 ? 268 : 318;
+  const t = count === 1 ? 0.5 : index / (count - 1);
+  const rad = ((startDeg + (endDeg - startDeg) * t) * Math.PI) / 180;
+  const rx = count >= 6 ? 41 : 38;
+  const ry = count >= 6 ? 34 : 32;
+  const leftPct = 47 + Math.cos(rad) * rx;
+  const topPct = 51 + Math.sin(rad) * ry;
+  return {
+    leftPct,
+    topPct,
+    fromX: Math.round((leftPct - 50) * 5.2),
+    fromY: Math.round((topPct - 50) * 2.8),
+  };
 }
 
 function RuleFields({
@@ -244,7 +304,7 @@ export default function App() {
   async function join() {
     setHomeError('');
     if (!name.trim()) { setHomeError('Choose a nickname first.'); return; }
-    if (!joinValue.trim()) { setHomeError('Paste the room invite link.'); return; }
+    if (!joinValue.trim()) { setHomeError('Paste the room code or invite link.'); return; }
     setBusy(true);
     try {
       await gameStore.joinRoom(joinValue, name);
@@ -259,7 +319,7 @@ export default function App() {
 
   async function resume() {
     setHomeError('');
-    if (!joinValue.trim()) { setHomeError('Paste the room invite link.'); return; }
+    if (!joinValue.trim()) { setHomeError('Paste the room code or invite link.'); return; }
     setBusy(true);
     try {
       const roomId = await gameStore.resumeHostRoom(joinValue);
@@ -360,6 +420,61 @@ export default function App() {
   );
 }
 
+function HandStackButton({
+  side,
+  count,
+  canHover,
+  onStep,
+}: {
+  side: 'left' | 'right';
+  count: number;
+  canHover: boolean;
+  onStep: () => void;
+}) {
+  const hoverTimerRef = useRef<number | null>(null);
+  const trigger = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    onStep();
+  };
+  useEffect(() => () => {
+    if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+  }, []);
+
+  return (
+    <button
+      type="button"
+      className={`hand-stack-button hand-stack-${side}`}
+      onClick={trigger}
+      onMouseEnter={canHover ? () => {
+        if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = window.setTimeout(() => {
+          hoverTimerRef.current = null;
+          onStep();
+        }, 160);
+      } : undefined}
+      onMouseLeave={canHover ? () => {
+        if (hoverTimerRef.current !== null) {
+          window.clearTimeout(hoverTimerRef.current);
+          hoverTimerRef.current = null;
+        }
+      } : undefined}
+      aria-label={`Show ${side === 'left' ? 'previous' : 'next'} cards (${count} hidden)`}
+      title={`${count} more card${count === 1 ? '' : 's'} — ${canHover ? 'hover or click' : 'tap'} to flip`}
+    >
+      <span className="stack-card-layer stack-layer-2" aria-hidden="true" />
+      <span className="stack-card-layer stack-layer-1" aria-hidden="true" />
+      <span className="stack-card-front">
+        <span className="stack-arrow">{side === 'left' ? '‹' : '›'}</span>
+        <strong>{count}</strong>
+        <span className="stack-sub">{side === 'left' ? 'PREV' : 'NEXT'}</span>
+      </span>
+    </button>
+  );
+}
+
 function RoomScreen({
   snapshot,
   onLeave,
@@ -374,12 +489,20 @@ function RoomScreen({
   onCloseTheme: () => void;
 }) {
   const game = snapshot.game;
+  const maxVisible = useMaxVisibleCards();
+  const canHover = useHoverCapable();
   const [copied, setCopied] = useState(false);
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [selectedWild, setSelectedWild] = useState<Card | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [settingsDraft, setSettingsDraft] = useState<GameSettings | null>(null);
   const [showInvite, setShowInvite] = useState(false);
+  const [handPage, setHandPage] = useState(0);
+  const [throwOrigin, setThrowOrigin] = useState<{ x: number; y: number }>({ x: 0, y: 120 });
+
+  const prevPlayersRef = useRef<Record<string, number>>({});
+  const prevTopCardIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!game?.wia) { setSecondsLeft(0); return; }
@@ -393,18 +516,84 @@ function RoomScreen({
     if (game) setSettingsDraft(game.settings);
   }, [game?.settings]);
 
-  if (!game) return null;
   const myId = snapshot.userId;
+  const hand = snapshot.hand;
+  const opponents = useMemo<PublicPlayer[]>(
+    () => (game ? game.players.filter(player => player.id !== myId) : []),
+    [game, myId],
+  );
+  const useArcSeating = opponents.length > 0 && opponents.length <= 8;
+
+  // Detect which seat played the new top card so it flies in from that player's corner.
+  useEffect(() => {
+    if (!game) return;
+    const prevCounts = prevPlayersRef.current;
+    const nextTopId = game.topCard?.id ?? null;
+
+    if (prevTopCardIdRef.current && nextTopId && nextTopId !== prevTopCardIdRef.current) {
+      let actor = game.players.find(
+        player => prevCounts[player.id] !== undefined && player.cardCount < prevCounts[player.id],
+      );
+      if (!actor && game.lastEvent) {
+        actor = game.players.find(player => game.lastEvent.startsWith(`${player.name} played`));
+      }
+      if (actor?.id === myId) {
+        setThrowOrigin({ x: 0, y: 165 });
+      } else if (actor) {
+        const oppIdx = opponents.findIndex(player => player.id === actor!.id);
+        if (oppIdx >= 0 && useArcSeating) {
+          const seat = computeSeat(oppIdx, opponents.length);
+          setThrowOrigin({ x: seat.fromX, y: seat.fromY });
+        } else {
+          setThrowOrigin({ x: -120, y: -120 });
+        }
+      } else {
+        setThrowOrigin({ x: 150, y: -120 });
+      }
+    }
+
+    const updatedCounts: Record<string, number> = {};
+    for (const player of game.players) updatedCounts[player.id] = player.cardCount;
+    prevPlayersRef.current = updatedCounts;
+    prevTopCardIdRef.current = nextTopId;
+  }, [game?.topCard?.id, game?.players, game?.lastEvent, myId, opponents, useArcSeating]);
+
+  // Keep hand pagination clamped when cards are played/drawn or screen size changes.
+  const totalPages = Math.max(1, Math.ceil(hand.length / maxVisible));
+  useEffect(() => {
+    setHandPage(prev => Math.min(prev, totalPages - 1));
+  }, [totalPages]);
+
+  // Clear selection if turn ends or selected card is no longer valid/in hand.
+  useEffect(() => {
+    if (!game || !selectedCardId) return;
+    const card = hand.find(item => item.id === selectedCardId);
+    if (!card || !canPlay(card, game, hand, game.currentPlayerId === myId)) {
+      setSelectedCardId(null);
+    }
+  }, [game, hand, myId, selectedCardId]);
+
+  if (!game) return null;
   const isHost = snapshot.isHost;
   const myTurn = game.currentPlayerId === myId;
   const finished = game.status === 'finished';
-  const hand = snapshot.hand;
   const host = game.players.find(player => player.id === game.hostId);
   const displayCode = getDisplayRoomCode(snapshot.roomId);
   const inviteUrl = makeRoomInvite(snapshot.roomId);
   const wiaPlayer = game.wia ? game.players.find(player => player.id === game.wia?.playerId) : undefined;
   const isWiaPlayer = game.wia?.playerId === myId;
   const background = backgroundStyle(game.background);
+
+  const startIndex = handPage * maxVisible;
+  const endIndex = Math.min(hand.length, startIndex + maxVisible);
+  const visibleCards = hand.slice(startIndex, endIndex);
+  const leftHiddenCount = startIndex;
+  const rightHiddenCount = hand.length - endIndex;
+
+  const selectedCard = selectedCardId ? hand.find(card => card.id === selectedCardId) ?? null : null;
+  const canPlaySelected = Boolean(selectedCard && canPlay(selectedCard, game, hand, myTurn) && !finished);
+  const canDrawNow = Boolean(myTurn && game.phase === 'turn' && !finished && (!game.hasDrawnThisTurn || game.pendingDraw > 0));
+  const canEndTurn = Boolean(myTurn && game.phase === 'turn' && game.pendingDraw === 0 && !finished);
 
   async function copyInvite() {
     try {
@@ -416,18 +605,34 @@ function RoomScreen({
     }
   }
 
-  async function play(card: Card) {
+  async function commitPlay(card: Card) {
     if (card.face === 'wild' || card.face === 'wild4') {
       setSelectedWild(card);
       return;
     }
+    setSelectedCardId(null);
     await gameStore.act({ type: 'PLAY_CARD', cardId: card.id });
+  }
+
+  async function onCardClick(card: Card, playable: boolean) {
+    if (!playable || finished) return;
+    if (selectedCardId === card.id) {
+      await commitPlay(card);
+    } else {
+      setSelectedCardId(card.id);
+    }
+  }
+
+  async function playSelectedCard() {
+    if (!selectedCard || !canPlaySelected) return;
+    await commitPlay(selectedCard);
   }
 
   async function chooseWild(color: NormalColor) {
     if (!selectedWild) return;
     const chosen = selectedWild;
     setSelectedWild(null);
+    setSelectedCardId(null);
     await gameStore.act({ type: 'PLAY_CARD', cardId: chosen.id, chosenColor: color });
   }
 
@@ -511,66 +716,197 @@ function RoomScreen({
 
           {rulesOpen && <div className="rules-popover"><button className="popover-close" onClick={() => setRulesOpen(false)}><X size={14} /></button><strong>House rules</strong><p>Stacking: {game.settings.stacking === 'none' ? 'Off' : game.settings.stacking === 'unrestricted' ? 'No restriction' : 'Same number or same color'}.</p><p>Final card: {game.settings.lastCard === 'any' ? 'Any card' : game.settings.lastCard === 'number' ? 'Number only' : 'Utility only'}.</p><p>Wia timer: {game.settings.wiaSeconds} seconds.</p></div>}
 
-          <div className="opponents-strip" aria-label="Players in this game">
-            {game.players.filter(player => player.id !== myId).map((player, index) => (
-              <div className={`opponent-chip ${player.id === game.currentPlayerId ? 'is-active' : ''} ${!player.connected ? 'is-away' : ''}`} key={player.id}>
-                <div className={`player-avatar avatar-${index % 6}`}>{initials(player.name)}</div>
-                <div className="opponent-info"><strong>{player.name}</strong><span>{player.cardCount} cards</span></div>
-                {player.id === game.currentPlayerId && <span className="turn-pip" />}
-                {player.cardCount === 1 && <span className="one-card-dot" title="One card left" />}
-              </div>
-            ))}
-          </div>
+          {!useArcSeating && opponents.length > 0 && (
+            <div className="opponents-strip" aria-label="Players in this game">
+              {opponents.map((player, index) => (
+                <div className={`opponent-chip ${player.id === game.currentPlayerId ? 'is-active' : ''} ${!player.connected ? 'is-away' : ''}`} key={player.id}>
+                  <div className={`player-avatar avatar-${index % 6}`}>{initials(player.name)}</div>
+                  <div className="opponent-info"><strong>{player.name}</strong><span>{player.cardCount} cards</span></div>
+                  {player.id === game.currentPlayerId && <span className="turn-pip" />}
+                  {player.cardCount === 1 && <span className="one-card-dot" title="One card left" />}
+                </div>
+              ))}
+            </div>
+          )}
 
-          <div className="table-stage">
+          <div className={`table-stage ${useArcSeating ? 'has-arc-seats' : ''}`}>
             <div className="table-glow" />
+
+            {/* Draw pile pinned to top-right corner */}
+            <div className="draw-pile-corner">
+              <button
+                className="draw-pile-button"
+                disabled={!canDrawNow}
+                onClick={() => gameStore.act({ type: 'DRAW_CARDS' })}
+                aria-label={game.pendingDraw > 0 ? `Draw ${game.pendingDraw} penalty cards` : 'Draw a card'}
+              >
+                <CardBack small />
+                <span className="pile-count">{game.drawPileCount}</span>
+              </button>
+              <span className="pile-label">PILE</span>
+            </div>
+
+            {/* Opponents seated around the table arc */}
+            {useArcSeating && opponents.map((player, index) => {
+              const seat = computeSeat(index, opponents.length);
+              return (
+                <div
+                  key={player.id}
+                  className={`table-seat ${player.id === game.currentPlayerId ? 'is-active' : ''} ${!player.connected ? 'is-away' : ''}`}
+                  style={{ left: `${seat.leftPct}%`, top: `${seat.topPct}%` }}
+                >
+                  <div className={`player-avatar avatar-${index % 6}`}>{initials(player.name)}</div>
+                  <div className="opponent-info"><strong>{player.name}</strong><span>{player.cardCount} cards</span></div>
+                  {player.id === game.currentPlayerId && <span className="turn-pip" />}
+                  {player.cardCount === 1 && <span className="one-card-dot" title="One card left" />}
+                </div>
+              );
+            })}
+
             <div className="turn-announcement">
               {finished ? <><Trophy size={16} /> {game.players.find(player => player.id === game.winnerId)?.name ?? 'Someone'} wins!</> : myTurn ? <><Sparkles size={15} /> Your turn</> : <><Clock3 size={15} /> {game.players.find(player => player.id === game.currentPlayerId)?.name ?? 'Waiting'} is playing</>}
             </div>
+
             {game.pendingDraw > 0 && <div className="stack-alert"><span className="stack-alert-value">+{game.pendingDraw}</span><span>cards waiting — stack or draw</span></div>}
+
             <div className="table-center-content">
-              <div className="draw-pile-column">
-                <button className="draw-pile-button" disabled={!myTurn || game.phase !== 'turn' || game.hasDrawnThisTurn && game.pendingDraw === 0 || finished} onClick={() => gameStore.act({ type: 'DRAW_CARDS' })} aria-label="Draw cards">
-                  <CardBack />
-                  <span className="pile-count">{game.drawPileCount}</span>
-                </button>
-                <span className="pile-label">DRAW PILE</span>
-              </div>
               <div className="discard-column">
-                <div className="discard-pile" key={game.topCard?.id ?? 'empty'}>
+                <div
+                  className="discard-pile"
+                  key={game.topCard?.id ?? 'empty'}
+                  style={{
+                    '--from-x': `${throwOrigin.x}px`,
+                    '--from-y': `${throwOrigin.y}px`,
+                  } as CSSProperties}
+                >
                   {game.topCard ? <CardView card={game.topCard} /> : <div className="empty-discard">PLAY<br />HERE</div>}
                 </div>
                 <span className="pile-label">ON THE TABLE</span>
                 {game.activeColor && <span className={`active-color-tag color-tag-${game.activeColor}`}><i /> {game.activeColor.toUpperCase()}</span>}
               </div>
-              {game.wia && (
-                <div className={`wia-challenge ${isWiaPlayer ? 'wia-own' : 'wia-catch'}`}>
-                  <div className="wia-copy"><span className="wia-eyebrow">ONE CARD LEFT</span><strong>{isWiaPlayer ? 'Say it. Now.' : `${wiaPlayer?.name ?? 'Player'} has one card!`}</strong><span className="wia-countdown">{secondsLeft}s remaining</span></div>
-                  <button className="wia-button" onClick={() => gameStore.act({ type: isWiaPlayer ? 'WIA_PRESS' : 'WIA_CATCH' })}>
-                    {isWiaPlayer ? 'WIA!' : 'CATCH!'} <span>{isWiaPlayer ? '⚡' : '✋'}</span>
-                  </button>
-                </div>
-              )}
             </div>
-            <div className="table-bottom-info"><span className="round-direction"><RotateCcw size={13} className={game.direction === -1 ? 'reverse-direction' : ''} /> {game.direction === 1 ? 'Clockwise' : 'Counter-clockwise'}</span><span className="last-event">{game.lastEvent}</span></div>
+
+            <div className="table-bottom-info">
+              <span className="round-direction"><RotateCcw size={13} className={game.direction === -1 ? 'reverse-direction' : ''} /> {game.direction === 1 ? 'Clockwise' : 'Counter-clockwise'}</span>
+              <span className="last-event">{game.lastEvent}</span>
+            </div>
           </div>
 
           {finished && (
             <div className="winner-banner"><div className="winner-cup"><Trophy size={22} /></div><div><span className="eyebrow">ROUND WINNER</span><strong>{game.players.find(player => player.id === game.winnerId)?.name ?? 'Player'}</strong></div>{isHost && <button className="button-primary" onClick={() => gameStore.act({ type: 'RESET_ROUND' })}>Play again <RotateCcw size={15} /></button>}</div>
           )}
 
-          <div className={`your-hand-panel ${myTurn && !finished ? 'your-turn' : ''}`}>
-            <div className="hand-heading"><div><span className="eyebrow">YOUR HAND</span><strong>{hand.length} <span>cards</span></strong></div><div className="hand-status">{myTurn && !finished ? <span className="your-turn-pill"><span className="live-dot" /> YOUR TURN</span> : <span>{game.players.find(player => player.id === game.currentPlayerId)?.name ?? 'Round over'} is up</span>}</div></div>
-            <div className="hand-cards" aria-label="Your cards">
-              {hand.map((card, index) => {
-                const playable = canPlay(card, game, hand, myTurn);
-                return <div className="hand-card-wrap" style={{ zIndex: index + 1, animationDelay: `${Math.min(index * 18, 180)}ms` }} key={card.id}><CardView card={card} onClick={() => play(card)} disabled={!playable || finished} /></div>;
-              })}
-              {hand.length === 0 && <span className="empty-hand">No cards in hand.</span>}
+          {/* Big middle-bottom action bar: Draw + Play + reserved WIA/CATCH slot */}
+          <div className="table-action-bar">
+            <button
+              className="button-secondary action-pill draw-action"
+              disabled={!canDrawNow}
+              onClick={() => gameStore.act({ type: 'DRAW_CARDS' })}
+            >
+              <ArrowDownToLine size={18} />
+              <span>{game.pendingDraw > 0 ? `Draw +${game.pendingDraw}` : 'Draw card'}</span>
+            </button>
+
+            <button
+              className={`button-primary action-pill play-action ${canPlaySelected ? 'is-ready' : ''}`}
+              disabled={!canPlaySelected}
+              onClick={playSelectedCard}
+            >
+              <Play size={17} />
+              <span>{selectedCard ? 'Play card' : 'Select a card'}</span>
+            </button>
+
+            <div className="wia-slot">
+              {game.wia ? (
+                <button
+                  className={`wia-action-button ${isWiaPlayer ? 'is-own' : 'is-catch'}`}
+                  onClick={() => gameStore.act({ type: isWiaPlayer ? 'WIA_PRESS' : 'WIA_CATCH' })}
+                >
+                  <span>{isWiaPlayer ? 'WIA! ⚡' : 'CATCH! ✋'}</span>
+                  <small>{secondsLeft}s{!isWiaPlayer && wiaPlayer ? ` · ${wiaPlayer.name}` : ''}</small>
+                </button>
+              ) : canEndTurn ? (
+                <button
+                  className="button-secondary action-pill end-turn-action"
+                  onClick={() => gameStore.act({ type: 'END_TURN' })}
+                >
+                  <span>End turn</span>
+                  <ArrowRight size={16} />
+                </button>
+              ) : (
+                <div className="wia-slot-placeholder" aria-hidden="true">WIA</div>
+              )}
             </div>
-            <div className="hand-actions">
-              <button className="button-secondary draw-action" disabled={!myTurn || game.phase !== 'turn' || finished || (game.hasDrawnThisTurn && game.pendingDraw === 0)} onClick={() => gameStore.act({ type: 'DRAW_CARDS' })}><ArrowDownToLine size={16} />{game.pendingDraw > 0 ? `Draw ${game.pendingDraw}` : 'Draw card'}</button>
-              <button className="button-primary end-turn-action" disabled={!myTurn || game.phase !== 'turn' || game.pendingDraw > 0 || finished} onClick={() => gameStore.act({ type: 'END_TURN' })}>End turn <ArrowRight size={16} /></button>
+          </div>
+
+          {/* Invisible curved hand fan with dynamic screen-size paging & side stacks */}
+          <div className={`your-hand-area ${myTurn && !finished ? 'your-turn' : ''}`}>
+            <div className="hand-meta-row">
+              <span className="hand-count-label">
+                {hand.length} card{hand.length === 1 ? '' : 's'}
+                {totalPages > 1 ? ` · showing ${startIndex + 1}–${endIndex}` : ''}
+              </span>
+              {myTurn && !finished ? (
+                <span className="your-turn-pill"><span className="live-dot" /> YOUR TURN</span>
+              ) : (
+                <span className="waiting-turn-label">{game.players.find(player => player.id === game.currentPlayerId)?.name ?? 'Round over'} is up</span>
+              )}
+            </div>
+
+            <div className="hand-fan-row" aria-label="Your cards">
+              {leftHiddenCount > 0 && (
+                <HandStackButton
+                  side="left"
+                  count={leftHiddenCount}
+                  canHover={canHover}
+                  onStep={() => setHandPage(prev => Math.max(0, prev - 1))}
+                />
+              )}
+
+              <div className="hand-fan-arc">
+                {visibleCards.map((card, index) => {
+                  const playable = canPlay(card, game, hand, myTurn);
+                  const isSelected = selectedCardId === card.id;
+                  const count = visibleCards.length;
+                  const mid = (count - 1) / 2;
+                  const norm = count <= 1 ? 0 : (index - mid) / Math.max(1, mid);
+                  const maxAngle = count <= 5 ? 8 : count <= 10 ? 15 : 19;
+                  const maxDrop = count <= 5 ? 12 : count <= 10 ? 28 : 34;
+                  const fanAngle = norm * maxAngle;
+                  const fanDrop = norm * norm * maxDrop;
+                  const overlapPx = count <= 5 ? -10 : count <= 8 ? -24 : count <= 12 ? -34 : count <= 16 ? -40 : -45;
+                  return (
+                    <div
+                      className={`hand-card-wrap ${isSelected ? 'is-selected' : ''} ${playable ? 'is-playable' : ''}`}
+                      style={{
+                        zIndex: isSelected ? 120 : index + 1,
+                        marginLeft: index === 0 ? 0 : `${overlapPx}px`,
+                        animationDelay: `${Math.min(index * 22, 220)}ms`,
+                        '--fan-angle': `${fanAngle.toFixed(2)}deg`,
+                        '--fan-drop': `${fanDrop.toFixed(1)}px`,
+                      } as CSSProperties}
+                      key={card.id}
+                    >
+                      <CardView
+                        card={card}
+                        onClick={() => void onCardClick(card, playable)}
+                        disabled={!playable || finished}
+                        selected={isSelected}
+                      />
+                    </div>
+                  );
+                })}
+                {hand.length === 0 && <span className="empty-hand">No cards in hand.</span>}
+              </div>
+
+              {rightHiddenCount > 0 && (
+                <HandStackButton
+                  side="right"
+                  count={rightHiddenCount}
+                  canHover={canHover}
+                  onStep={() => setHandPage(prev => Math.min(totalPages - 1, prev + 1))}
+                />
+              )}
             </div>
           </div>
         </section>
