@@ -101,6 +101,7 @@ export interface PublicGameState {
   previousPlayedBy: string | null;
   activeColor: NormalColor | null;
   pendingDraw: number;
+  pendingDrawStackCount?: number;
   drawPileCount: number;
   discardPileCount: number;
   phase: 'turn' | 'wia' | 'var' | 'nou' | 'jumpin';

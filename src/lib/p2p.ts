@@ -443,20 +443,42 @@ export class WiaFirebaseStore {
           ...(currentAvatar ? { avatar: currentAvatar } : {}),
           joinedAt: this.joinedAt || Date.now(),
         }).catch(() => undefined);
-        if (isHost && this.engine) this.flushHostWiaTimeout();
+        if (isHost && this.engine) {
+          this.flushHostWiaTimeout();
+          this.flushHostPhaseTimeout();
+          this.scheduleWiaTimer(Boolean(this.engine.publicState().wia));
+          this.schedulePhaseTimer();
+        }
       }
     });
 
     const unsubPublic = onValue(ref(db, this.roomPath(roomCode, 'public')), snap => {
       if (token !== this.sessionToken) return;
       const game = snap.val() as PublicGameState | null;
-      if (game) this.update({ game });
+      if (game) {
+        this.update({ game });
+        if (this.snapshot.isHost && this.engine) {
+          const engPhase = this.engine.publicState().phase;
+          if (engPhase === 'jumpin' || engPhase === 'var' || engPhase === 'nou') {
+            this.schedulePhaseTimer();
+          }
+        }
+      }
     });
 
     const unsubHand = onValue(ref(db, this.roomPath(roomCode, `hands/${userId}`)), snap => {
       if (token !== this.sessionToken) return;
       const hand = snap.val();
-      this.update({ hand: Array.isArray(hand) ? (hand as Card[]) : [] });
+      if (Array.isArray(hand)) {
+        this.update({ hand: hand as Card[] });
+        return;
+      }
+      // Firebase strips empty arrays to null; avoid wiping a live hand during transient sync gaps.
+      const game = this.snapshot.game;
+      const myPublic = game?.players.find(player => player.id === userId);
+      if (!game || game.status !== 'playing' || !myPublic || myPublic.cardCount === 0) {
+        this.update({ hand: [] });
+      }
     });
 
     const unsubPresence = onValue(ref(db, this.roomPath(roomCode, 'presence')), snap => {
@@ -717,11 +739,21 @@ export class WiaFirebaseStore {
 
   private handleHostIntent(actorId: string, intent: PlayerIntent): ActionResult {
     if (!this.engine) return { ok: false, error: 'The room host is still syncing.' };
+    const beforePhase = this.engine.publicState().phase;
     const mutation = this.engine.applyIntent(actorId, intent);
-    if (mutation.result.ok || mutation.changedHands.length > 0 || mutation.wiaStarted || mutation.timedPhase) {
+    const afterPhase = this.engine.publicState().phase;
+    if (
+      mutation.result.ok ||
+      mutation.changedHands.length > 0 ||
+      mutation.wiaStarted ||
+      mutation.timedPhase ||
+      beforePhase !== afterPhase
+    ) {
       void this.publish(mutation.changedHands);
       this.scheduleWiaTimer(mutation.wiaStarted);
-      if (mutation.timedPhase) this.schedulePhaseTimer();
+      if (afterPhase === 'var' || afterPhase === 'nou' || afterPhase === 'jumpin') {
+        this.schedulePhaseTimer();
+      }
     }
     if (!mutation.result.ok) return mutation.result;
     return { ...mutation.result, hand: this.engine.getHand(actorId) };
@@ -820,10 +852,6 @@ export class WiaFirebaseStore {
     if (this.wiaTimer !== null) {
       window.clearTimeout(this.wiaTimer);
       this.wiaTimer = null;
-    }
-    if (this.phaseTimer !== null) {
-      window.clearTimeout(this.phaseTimer);
-      this.phaseTimer = null;
     }
     if (!this.snapshot.isHost || !this.engine) return;
     const game = this.engine.publicState();

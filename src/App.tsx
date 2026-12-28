@@ -1147,6 +1147,12 @@ function RoomScreen({
 
     const isHandSwapEvent = Boolean(game && /swapped hands with|rotated all hands/i.test(game.lastEvent));
 
+    // Guard against transient empty hand snapshots while the game still shows cards in our hand.
+    const myPublicCardCount = game?.players.find(player => player.id === snapshot.userId)?.cardCount ?? 0;
+    if (game?.status === 'playing' && next.length === 0 && myPublicCardCount > 0) {
+      return;
+    }
+
     // Sync immediately on initial load, empty hand, round reset, handswap, or full hand change.
     const isWholesaleChange = isHandSwapEvent || current.length === 0 || next.length === 0 || kept.length === 0;
     if (isWholesaleChange || added.length === 0) {
@@ -1371,6 +1377,7 @@ function RoomScreen({
     game.phase === 'turn' &&
     !finished &&
     game.pendingDraw > 0 &&
+    (game.pendingDrawStackCount ?? (game.pendingDraw > 0 ? 1 : 0)) === 1 &&
     game.lastPlayedBy &&
     game.lastPlayedBy !== myId,
   );

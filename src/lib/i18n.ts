@@ -74,7 +74,7 @@ export const translations = {
     varLabel: 'VAR',
     restock: 'Restock',
     jumpInDesc: 'drop an identical color + number out of turn',
-    varDesc: 'challenge a +2 / +4 play (+2 penalty if wrong)',
+    varDesc: 'challenge the first +2 / +4 only — disabled once stacked (+2 penalty if wrong)',
     restockDesc: 'auto-restock mid-draw instead of stopping when pile empties',
     roomBackground: 'ROOM BACKGROUND',
     gradient: 'Gradient',
@@ -200,7 +200,7 @@ export const translations = {
         : 'Off.',
     ruleVarText: (on: boolean) =>
       on
-        ? 'On — challenge the last +2 / +4 play. If they had another playable card, they draw it; otherwise you draw it +2 and end your turn.'
+        ? 'On — challenge the first +2 / +4 play only (disabled once stacked). If they had another playable card, they draw it; otherwise you draw it +2 and end your turn.'
         : 'Off.',
     ruleRestockText: (on: boolean) =>
       on
@@ -320,7 +320,7 @@ export const translations = {
     varLabel: 'VAR',
     restock: 'Xáo tiếp',
     jumpInDesc: 'đánh lá giống hệt màu + số khi chưa tới lượt',
-    varDesc: 'kiểm tra VAR lá +2 / +4 (sai bị phạt +2)',
+    varDesc: 'kiểm tra VAR lá +2 / +4 đầu tiên — tắt khi đã chồng bài (sai bị phạt +2)',
     restockDesc: 'tự xáo lại khi hết chồng bài để rút tiếp',
     roomBackground: 'NỀN PHÒNG CHƠI',
     gradient: 'Chuyển sắc',
@@ -446,7 +446,7 @@ export const translations = {
         : 'Tắt.',
     ruleVarText: (on: boolean) =>
       on
-        ? 'Bật — kiểm tra người vừa đánh +2 / +4. Nếu họ còn lá khác đánh được, họ bị rút; nếu không bạn rút +2 và kết thúc lượt.'
+        ? 'Bật — chỉ kiểm tra lá +2 / +4 đầu tiên (tắt khi đã chồng từ 2 lá trở lên). Nếu họ còn lá khác đánh được, họ bị rút; nếu không bạn rút +2 và kết thúc lượt.'
         : 'Tắt.',
     ruleRestockText: (on: boolean) =>
       on
