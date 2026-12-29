@@ -4,7 +4,7 @@
 
 > **One more card. One last “Wia”.**
 
-**Play now at [https://gekinawaii.github.io/Wia-no/](https://gekinawaii.github.io/Wia/)**
+**Play now at [https://gekinawaii.github.io/Wia/](https://gekinawaii.github.io/Wia/)**
 
 **Wia** is a lightweight, browser-based multiplayer card game built for the group chat. Open a room, share a 6-character code or invite link, and play with up to **20 players** from any network — **no sign-up, no accounts, no ads, no downloads, and no TURN relay required**.
 
